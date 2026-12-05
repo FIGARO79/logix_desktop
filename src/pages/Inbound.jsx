@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useRef, useMemo, memo } from 'react';
 import { useTabContext as useOutletContext } from '../hooks/useTabContext';
 import { useLanguage } from '../context/LanguageContext';
 import QRCode from 'qrcode';
@@ -11,8 +11,27 @@ import SandvikLabel from '../components/labels/SandvikLabel';
 import { useReactToPrint } from 'react-to-print';
 import '../styles/Label.css';
 import { parseGS1Barcode } from '../utils/gs1Parser';
-import { isTauri, callTauriCommand, tauriGetInboundMasterMaps, tauriLookupInboundReference, tauriGetInboundIrStatsData, tauriGetItemDetails, confirmNative, getPrinterConfig, printSandvikLabelSilent } from '../utils/tauriBridge';
+import { isTauri, callTauriCommand, tauriGetInboundMasterMaps, tauriLookupInboundReference, tauriGetInboundIrStatsData, tauriGetItemDetails, getPrinterConfig, printSandvikLabelSilent } from '../utils/tauriBridge';
 import { isUserAdmin } from '../utils/permissions';
+import { ToastContainer, toast } from 'react-toastify';
+import 'react-toastify/dist/ReactToastify.css';
+import ConfirmDialog from '../components/ConfirmDialog';
+
+const INBOUND_COLLATOR = new Intl.Collator('es', { numeric: true, sensitivity: 'base' });
+const INBOUND_TABLE_COLUMNS = [
+    { id: 'importReference', label: 'Ref', sortable: true, align: 'left' },
+    { id: 'waybill', label: 'Waybill', sortable: true, align: 'left' },
+    { id: 'itemCode', label: 'Item', sortable: true, align: 'left' },
+    { id: 'itemDescription', label: 'Desc', sortable: true, align: 'left' },
+    { id: 'binLocation', label: 'Orig', sortable: true, align: 'left' },
+    { id: 'relocatedBin', label: 'New', sortable: true, align: 'left' },
+    { id: 'qtyReceived', label: 'Qty', sortable: true, align: 'center' },
+    { id: 'expected_qty', label: 'Esp.', sortable: true, align: 'center' },
+    { id: 'difference', label: 'Dif.', sortable: true, align: 'center' },
+    { id: 'timestamp', label: 'Fecha', sortable: true, align: 'left' },
+    { id: 'username', label: 'User', sortable: true, align: 'left' },
+    { id: 'actions', label: 'Acc', sortable: false, align: 'center' }
+];
 
 
 const EMPTY_ARRAY = [];
@@ -30,7 +49,7 @@ const DEFAULT_IR_STATS = {
     grnProgressPercent: 0
 };
 
-const Dial = ({ percent, label, valueText, strokeColor = "#0078d4", strokeWidth = 8, trackStrokeWidth = 5 }) => {
+const Dial = memo(({ percent, label, valueText, strokeColor = "#0078d4", strokeWidth = 8, trackStrokeWidth = 5 }) => {
     const radius = 35;
     const circumference = 2 * Math.PI * radius;
     const numPercent = Number(percent);
@@ -71,7 +90,7 @@ const Dial = ({ percent, label, valueText, strokeColor = "#0078d4", strokeWidth 
             <span className="text-[10px] uppercase tracking-normal text-black font-normal mt-1.5 text-center leading-none truncate w-full">{label}</span>
         </div>
     );
-};
+});
 
 
 const Inbound = () => {
@@ -104,6 +123,7 @@ const Inbound = () => {
     const [versions, setVersions] = useState([]);
     const [currentVersion, setCurrentVersion] = useState('');
     const [searchTerm, setSearchTerm] = useState('');
+    const [sortConfig, setSortConfig] = useState({ key: 'timestamp', direction: 'descending' });
     const [validBins, setValidBins] = useState(new Set());
 
     // --- Estados de UI ---
@@ -116,6 +136,18 @@ const Inbound = () => {
     const [editId, setEditId] = useState(null);
     const [editClientId, setEditClientId] = useState(null);
     const [isSyncingNetwork, setIsSyncingNetwork] = useState(false);
+    const [confirmDialog, setConfirmDialog] = useState({ open: false, type: null, id: null, isLoading: false });
+    const findSeqRef = useRef(0);
+    const findAbortRef = useRef(null);
+    const isMountedRef = useRef(true);
+
+    useEffect(() => {
+        isMountedRef.current = true;
+        return () => {
+            isMountedRef.current = false;
+            if (findAbortRef.current) findAbortRef.current.abort();
+        };
+    }, []);
 
     // --- Estado para el Tablero de Control de la IR ---
     const [irStats, setIrStats] = useState(DEFAULT_IR_STATS);
@@ -792,20 +824,56 @@ const Inbound = () => {
         return () => clearTimeout(delayDebounceFn);
     }, [irStats, importRef]);
 
-    // Filter logs based on search term
+    // Filter and sort logs based on search term and sortConfig
     const filteredLogs = useMemo(() => {
-        if (!searchTerm || !searchTerm.trim()) return logs;
-        const term = searchTerm.trim().toLowerCase();
-        return logs.filter(log =>
-            (log.itemCode && String(log.itemCode).toLowerCase().includes(term)) ||
-            (log.waybill && String(log.waybill).toLowerCase().includes(term)) ||
-            ((log.importReference || log.importRef) && String(log.importReference || log.importRef).toLowerCase().includes(term)) ||
-            ((log.itemDescription || log.description) && String(log.itemDescription || log.description).toLowerCase().includes(term)) ||
-            (log.binLocation && String(log.binLocation).toLowerCase().includes(term)) ||
-            (log.relocatedBin && String(log.relocatedBin).toLowerCase().includes(term)) ||
-            (log.username && String(log.username).toLowerCase().includes(term))
-        );
-    }, [logs, searchTerm]);
+        const term = searchTerm ? searchTerm.trim().toLowerCase() : '';
+        const filtered = term
+            ? logs.filter(log =>
+                (log.itemCode && String(log.itemCode).toLowerCase().includes(term)) ||
+                (log.waybill && String(log.waybill).toLowerCase().includes(term)) ||
+                ((log.importReference || log.importRef) && String(log.importReference || log.importRef).toLowerCase().includes(term)) ||
+                ((log.itemDescription || log.description) && String(log.itemDescription || log.description).toLowerCase().includes(term)) ||
+                (log.binLocation && String(log.binLocation).toLowerCase().includes(term)) ||
+                (log.relocatedBin && String(log.relocatedBin).toLowerCase().includes(term)) ||
+                (log.username && String(log.username).toLowerCase().includes(term))
+            )
+            : [...logs];
+
+        if (!sortConfig?.key) return filtered;
+
+        const dir = sortConfig.direction === 'ascending' ? 1 : -1;
+        return filtered.sort((a, b) => {
+            const key = sortConfig.key;
+            if (key === 'qtyReceived' || key === 'expected_qty' || key === 'difference') {
+                const valA = Number(a[key] ?? 0);
+                const valB = Number(b[key] ?? 0);
+                return (valA - valB) * dir;
+            }
+            if (key === 'timestamp') {
+                const tA = new Date(a.timestamp || 0).getTime() || 0;
+                const tB = new Date(b.timestamp || 0).getTime() || 0;
+                if (tA !== tB) return (tA - tB) * dir;
+                return ((Number(a.id) || 0) - (Number(b.id) || 0)) * dir;
+            }
+            const strA = String(a[key] ?? (key === 'importReference' ? (a.importRef ?? '') : key === 'itemDescription' ? (a.description ?? '') : ''));
+            const strB = String(b[key] ?? (key === 'importReference' ? (b.importRef ?? '') : key === 'itemDescription' ? (b.description ?? '') : ''));
+            return INBOUND_COLLATOR.compare(strA, strB) * dir;
+        });
+    }, [logs, searchTerm, sortConfig]);
+
+    const handleSort = (key) => {
+        setSortConfig(prev => ({
+            key,
+            direction: prev.key === key && prev.direction === 'ascending' ? 'descending' : 'ascending'
+        }));
+    };
+
+    const getSortIndicator = (key) => {
+        if (sortConfig.key !== key) return <span aria-hidden="true" className="ml-1 text-[10px] opacity-35">↕</span>;
+        return sortConfig.direction === 'ascending'
+            ? <span aria-hidden="true" className="ml-1 text-[10px]">↑</span>
+            : <span aria-hidden="true" className="ml-1 text-[10px]">↓</span>;
+    };
 
     // Generar QR para la etiqueta cuando cambia el item o el código
     useEffect(() => {
@@ -933,9 +1001,16 @@ const Inbound = () => {
     const findItem = async (codeToSearch = null) => {
         const rawCode = (codeToSearch !== null && typeof codeToSearch === 'string') ? codeToSearch : itemCode;
         if (!rawCode) {
-            alert("Por favor ingrese el código del ítem");
+            toast.warning("Por favor ingrese el código del ítem");
             return;
         }
+        if (findAbortRef.current) {
+            findAbortRef.current.abort();
+        }
+        const controller = new AbortController();
+        findAbortRef.current = controller;
+        const reqSeq = ++findSeqRef.current;
+
         setLoading(true);
 
         let normalizedCode = rawCode.trim().toUpperCase();
@@ -952,6 +1027,7 @@ const Inbound = () => {
                     itemCode: normalizedCode,
                     importRef: importRef || null
                 });
+                if (reqSeq !== findSeqRef.current || !isMountedRef.current) return;
                 if (res) {
                     const suggested = res.suggested_bin || res.suggestedBin || null;
                     const binLoc = res.bin_location || 'N/A';
@@ -986,9 +1062,14 @@ const Inbound = () => {
             }
 
             // 2. Fetch HTTP estándar (manejado por localApiBridge en local o backend en web)
-            const fetchRes = await fetch(`/api/find_item/${encodeURIComponent(normalizedCode)}/${encodeURIComponent(importRef || '')}?_=${Date.now()}`, { credentials: 'include' });
+            const fetchRes = await fetch(`/api/find_item/${encodeURIComponent(normalizedCode)}/${encodeURIComponent(importRef || '')}?_=${Date.now()}`, {
+                credentials: 'include',
+                signal: controller.signal
+            });
+            if (reqSeq !== findSeqRef.current || !isMountedRef.current) return;
             if (fetchRes.ok) {
                 const data = await fetchRes.json();
+                if (reqSeq !== findSeqRef.current || !isMountedRef.current) return;
                 const suggested = data.suggestedBin || data.suggested_bin || null;
                 const binLoc = data.binLocation || data.bin_location || 'N/A';
                 setItemData({
@@ -1010,18 +1091,26 @@ const Inbound = () => {
                 return;
             }
         } catch (e) {
+            if (e.name === 'AbortError') return;
             console.error("Error buscando ítem:", e);
         } finally {
-            setLoading(false);
+            if (reqSeq === findSeqRef.current && isMountedRef.current) {
+                setLoading(false);
+            }
         }
 
-        alert(`No se encontraron datos para el ítem '${normalizedCode}'. Asegúrese de haber cargado el archivo 250 en Datos Maestros.`);
-        setItemData(null);
+        if (reqSeq === findSeqRef.current && isMountedRef.current) {
+            toast.error(`No se encontraron datos para el ítem '${normalizedCode}'. Asegúrese de haber cargado el archivo 250 en Datos Maestros.`);
+            setItemData(null);
+        }
     };
 
     const handleSaveLog = async (e) => {
         e.preventDefault();
-        if (!itemData) return alert("Busque un item primero");
+        if (!itemData) {
+            toast.warning("Busque un item primero");
+            return;
+        }
 
         // Validación de Ubicación (Slotting)
         const currentBin = (itemData.binLocation || '').trim().toUpperCase();
@@ -1031,9 +1120,9 @@ const Inbound = () => {
         if (!hasValidMasterBin && !hasRelocatedBin) {
             if (itemData.suggestedBin) {
                 setRelocatedBin(itemData.suggestedBin);
-                alert(`El ítem ingresado no tiene una ubicación registrada en el maestro de ubicaciones. Se ha sugerido la ubicación: ${itemData.suggestedBin}. Por favor confirme o asigne la ubicación.`);
+                toast.info(`Sin ubicación en maestro. Se sugirió: ${itemData.suggestedBin}. Confirme o asigne una ubicación.`);
             } else {
-                alert("El ítem ingresado no tiene una ubicación registrada en el maestro de ubicaciones. Se debe asignar una ubicación.");
+                toast.warning("El ítem ingresado no tiene ubicación registrada. Se debe asignar una ubicación.");
             }
             setTimeout(() => relocatedBinRef.current?.focus(), 100);
             return;
@@ -1042,7 +1131,7 @@ const Inbound = () => {
         if (relocatedBin.trim()) {
             const normalizedBin = relocatedBin.trim().toUpperCase();
             if (validBins.size > 0 && normalizedBin !== 'XDOCK' && !validBins.has(normalizedBin)) {
-                alert(`La ubicación "${normalizedBin}" no existe.`);
+                toast.error(`La ubicación "${normalizedBin}" no existe.`);
                 setTimeout(() => relocatedBinRef.current?.focus(), 100);
                 return;
             }
@@ -1140,41 +1229,46 @@ const Inbound = () => {
         }
     };
 
-    const handleDelete = async (id) => {
-        const confirmed = await confirmNative("¿Está seguro de que desea eliminar este registro de recepción?", "Eliminar Registro");
-        if (!confirmed) return;
-        try {
-            if (isTauri()) {
-                await callTauriCommand('delete_inbound_log', { id: Number(id) });
-            } else {
-                await fetch(`/api/delete_log/${id}`, { method: 'DELETE', credentials: 'include' });
-            }
-            queryClient.invalidateQueries({ queryKey: ['inbound_logs'] });
-            queryClient.invalidateQueries({ queryKey: ['ir_reconciliations'] });
-            loadLogs();
-            toast.success("Registro eliminado correctamente");
-        } catch (e) {
-            console.error("Error al eliminar log:", e);
-            toast.error("Error al eliminar");
-        }
+    const requestDelete = (id) => {
+        setConfirmDialog({ open: true, type: 'delete', id, isLoading: false });
     };
 
-    const handleArchive = async () => {
-        const confirmed = await confirmNative("¿Desea archivar todos los registros actuales y limpiar la base activa?", "Archivar Registros");
-        if (!confirmed) return;
+    const requestArchive = () => {
+        setConfirmDialog({ open: true, type: 'archive', id: null, isLoading: false });
+    };
+
+    const handleConfirmDialogAction = async () => {
+        const { type, id } = confirmDialog;
+        setConfirmDialog(prev => ({ ...prev, isLoading: true }));
         try {
-            if (isTauri()) {
-                await callTauriCommand('archive_inbound_logs');
-            } else {
-                await fetch(`/api/logs/archive`, { method: 'POST', credentials: 'include' });
+            if (type === 'delete') {
+                if (isTauri()) {
+                    await callTauriCommand('delete_inbound_log', { id: Number(id) });
+                } else {
+                    const res = await fetch(`/api/delete_log/${id}`, { method: 'DELETE', credentials: 'include' });
+                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                }
+                queryClient.invalidateQueries({ queryKey: ['inbound_logs'] });
+                queryClient.invalidateQueries({ queryKey: ['ir_reconciliations'] });
+                loadLogs();
+                toast.success("Registro eliminado correctamente");
+            } else if (type === 'archive') {
+                if (isTauri()) {
+                    await callTauriCommand('archive_inbound_logs');
+                } else {
+                    const res = await fetch(`/api/logs/archive`, { method: 'POST', credentials: 'include' });
+                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                }
+                queryClient.invalidateQueries({ queryKey: ['inbound_logs'] });
+                loadLogs();
+                loadVersions();
+                toast.success("Registros archivados exitosamente");
             }
-            queryClient.invalidateQueries({ queryKey: ['inbound_logs'] });
-            loadLogs();
-            loadVersions();
-            toast.success("Registros archivados exitosamente");
+            setConfirmDialog({ open: false, type: null, id: null, isLoading: false });
         } catch (e) {
-            console.error("Error al archivar logs:", e);
-            toast.error("Error al archivar");
+            console.error(`Error al ${type === 'delete' ? 'eliminar' : 'archivar'} logs:`, e);
+            toast.error(type === 'delete' ? "Error al eliminar" : "Error al archivar");
+            setConfirmDialog(prev => ({ ...prev, isLoading: false }));
         }
     };
 
@@ -1305,8 +1399,8 @@ const Inbound = () => {
                                         <span>Sincronizar Red</span>
                                     </button>
                                     {isAdmin && (
-                                        <button type="button" onClick={async () => { setIsSyncing(true); const ok = await downloadMasterData(); alert(ok ? 'Maestro sincronizado.' : 'Error al sincronizar.'); setIsSyncing(false); }} className={`p-1.5 rounded hover:bg-gray-200 ${isSyncing ? 'animate-spin' : ''}`} title="Sincronizar Maestro">
-                                            <svg className="w-4 h-4 text-gray-600" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
+                                        <button type="button" onClick={async () => { setIsSyncing(true); const ok = await downloadMasterData(); if (ok) toast.success('Maestro sincronizado.'); else toast.error('Error al sincronizar el maestro.'); setIsSyncing(false); }} className={`p-1.5 rounded hover:bg-gray-200 cursor-pointer ${isSyncing ? 'animate-spin' : ''}`} title="Sincronizar Maestro" aria-label="Sincronizar maestro">
+                                            <svg className="w-4 h-4 text-gray-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
                                         </button>
                                     )}
                                 </div>
@@ -1341,12 +1435,13 @@ const Inbound = () => {
                                         />
                                         <button
                                             type="button"
-                                            className="btn-sap btn-secondary w-[30px] h-[30px] !p-0 flex items-center justify-center"
+                                            className="btn-sap btn-secondary w-[30px] h-[30px] !p-0 flex items-center justify-center cursor-pointer"
                                             onClick={() => findItem(itemCode)}
                                             disabled={loading}
+                                            aria-label="Buscar ítem"
                                         >
                                             {loading ? '...' : (
-                                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4">
+                                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4" aria-hidden="true">
                                                     <path strokeLinecap="round" strokeLinejoin="round" d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z" />
                                                 </svg>
                                             )}
@@ -1354,11 +1449,12 @@ const Inbound = () => {
                                         {!editId && (
                                             <button
                                                 type="button"
-                                                className="btn-sap btn-secondary w-[30px] h-[30px] !p-0 flex items-center justify-center"
+                                                className="btn-sap btn-secondary w-[30px] h-[30px] !p-0 flex items-center justify-center cursor-pointer"
                                                 onClick={() => setScannerOpen(true)}
                                                 title="Escanear"
+                                                aria-label="Escanear código con cámara"
                                             >
-                                                <svg xmlns="http://www.w3.org/2000/svg" className="w-6 h-6" fill="none" viewBox="0 0 26 26" strokeWidth="1.5" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M3.75 4.875c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5A1.125 1.125 0 013.75 9.375v-4.5zM3.75 14.625c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5a1.125 1.125 0 01-1.125-1.125v-4.5zM13.5 4.875c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5A1.125 1.125 0 0113.5 9.375v-4.5z" /><path strokeLinecap="round" strokeLinejoin="round" d="M6.75 6.75h.75v.75h-.75v-.75zM6.75 16.5h.75v.75h-.75v-.75zM16.5 6.75h.75v.75h-.75v-.75zM13.5 13.5h.75v.75h-.75v-.75zM13.5 19.5h.75v.75h-.75v-.75zM19.5 13.5h.75v.75h-.75v-.75zM19.5 19.5h.75v.75h-.75v-.75zM16.5 16.5h.75v.75h-.75v-.75z" /></svg>
+                                                <svg xmlns="http://www.w3.org/2000/svg" className="w-6 h-6" fill="none" viewBox="0 0 26 26" strokeWidth="1.5" stroke="currentColor" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M3.75 4.875c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5A1.125 1.125 0 013.75 9.375v-4.5zM3.75 14.625c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5a1.125 1.125 0 01-1.125-1.125v-4.5zM13.5 4.875c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5A1.125 1.125 0 0113.5 9.375v-4.5z" /><path strokeLinecap="round" strokeLinejoin="round" d="M6.75 6.75h.75v.75h-.75v-.75zM6.75 16.5h.75v.75h-.75v-.75zM16.5 6.75h.75v.75h-.75v-.75zM13.5 13.5h.75v.75h-.75v-.75zM13.5 19.5h.75v.75h-.75v-.75zM19.5 13.5h.75v.75h-.75v-.75zM19.5 19.5h.75v.75h-.75v-.75zM16.5 16.5h.75v.75h-.75v-.75z" /></svg>
                                             </button>
                                         )}
                                     </div>
@@ -1583,8 +1679,9 @@ const Inbound = () => {
                                         onClick={() => setSearchTerm('')}
                                         className="absolute right-1.5 top-1/2 -translate-y-1/2 w-4 h-4 flex items-center justify-center text-[#7f7f7f] hover:text-[#1f1f1f] transition-colors z-20 text-[10px] font-normal cursor-pointer"
                                         title="Limpiar búsqueda"
+                                        aria-label="Limpiar búsqueda"
                                     >
-                                        ✕
+                                        <span aria-hidden="true">✕</span>
                                     </button>
                                 )}
                             </div>
@@ -1612,7 +1709,7 @@ const Inbound = () => {
 
                             <button
                                 type="button"
-                                onClick={handleArchive}
+                                onClick={requestArchive}
                                 className="h-7 px-3 text-[12px] font-normal text-white bg-[#0067c0] hover:bg-[#005a9e] rounded transition-colors whitespace-nowrap cursor-pointer"
                             >
                                 Archivar
@@ -1623,18 +1720,20 @@ const Inbound = () => {
                         <table className="w-full text-[12px] border-collapse font-normal">
                             <thead className="sticky top-0 z-20">
                                 <tr className="bg-[#f3f3f3] text-[#201f1e] border-b border-[#d2d0ce]">
-                                    <th className="px-2.5 py-1.5 text-left text-[11.5px] font-semibold text-[#201f1e] tracking-normal">Ref</th>
-                                    <th className="px-2.5 py-1.5 text-left text-[11.5px] font-semibold text-[#201f1e] tracking-normal">Waybill</th>
-                                    <th className="px-2.5 py-1.5 text-left text-[11.5px] font-semibold text-[#201f1e] tracking-normal">Item</th>
-                                    <th className="px-2.5 py-1.5 text-left text-[11.5px] font-semibold text-[#201f1e] tracking-normal">Desc</th>
-                                    <th className="px-2.5 py-1.5 text-left text-[11.5px] font-semibold text-[#201f1e] tracking-normal">Orig</th>
-                                    <th className="px-2.5 py-1.5 text-left text-[11.5px] font-semibold text-[#201f1e] tracking-normal">New</th>
-                                    <th className="px-2.5 py-1.5 text-center text-[11.5px] font-semibold text-[#201f1e] tracking-normal">Qty</th>
-                                    <th className="px-2.5 py-1.5 text-center text-[11.5px] font-semibold text-[#201f1e] tracking-normal">Esp.</th>
-                                    <th className="px-2.5 py-1.5 text-center text-[11.5px] font-semibold text-[#201f1e] tracking-normal">Dif.</th>
-                                    <th className="px-2.5 py-1.5 text-left text-[11.5px] font-semibold text-[#201f1e] tracking-normal">Fecha</th>
-                                    <th className="px-2.5 py-1.5 text-left text-[11.5px] font-semibold text-[#201f1e] tracking-normal">User</th>
-                                    <th className="px-2.5 py-1.5 text-center text-[11.5px] font-semibold text-[#201f1e] tracking-normal">Acc</th>
+                                    {INBOUND_TABLE_COLUMNS.map((head, idx) => (
+                                        <th
+                                            key={head.id}
+                                            onClick={() => head.sortable && handleSort(head.id)}
+                                            aria-sort={head.sortable ? (sortConfig.key === head.id ? sortConfig.direction : 'none') : undefined}
+                                            className={`px-2.5 py-1.5 text-${head.align} text-[11.5px] font-normal text-[#201f1e] tracking-normal select-none ${head.sortable ? 'cursor-pointer hover:bg-[#eaeaea]' : ''}`}
+                                            style={idx < INBOUND_TABLE_COLUMNS.length - 1 ? { borderRight: '1px solid #edebe9' } : undefined}
+                                        >
+                                            <span className="inline-flex items-center">
+                                                {head.label}
+                                                {head.sortable && getSortIndicator(head.id)}
+                                            </span>
+                                        </th>
+                                    ))}
                                 </tr>
                             </thead>
 
@@ -1649,6 +1748,7 @@ const Inbound = () => {
                                     filteredLogs.map((log, idx) => (
                                         <tr
                                             key={log.id}
+                                            style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 28px' }}
                                             className={`${idx % 2 === 0 ? 'bg-white' : 'bg-[#fafafa]'} hover:bg-[#edf3f9] border-b border-[#f0f0f0] transition-colors ${log.isPending ? 'border-l-2 border-[#d83b01]' : ''}`}
                                         >
                                             <td className="px-2.5 py-1.5 font-normal text-[12px] text-[#1f1f1f]">{log.importReference}</td>
@@ -1671,15 +1771,17 @@ const Inbound = () => {
                                                         onClick={(e) => { e.stopPropagation(); startEdit(log); }}
                                                         className="px-1.5 py-0.5 text-[11px] text-[#0067c0] hover:underline font-normal rounded hover:bg-[#f0f6fc] transition-colors cursor-pointer"
                                                         title="Editar registro"
+                                                        aria-label={`Editar registro ${log.itemCode}`}
                                                     >
                                                         Editar
                                                     </button>
                                                     <span className="text-[#d1d5db]">|</span>
                                                     <button
                                                         type="button"
-                                                        onClick={(e) => { e.stopPropagation(); handleDelete(log.id); }}
+                                                        onClick={(e) => { e.stopPropagation(); requestDelete(log.id); }}
                                                         className="px-1.5 py-0.5 text-[11px] text-[#d13438] hover:underline font-normal rounded hover:bg-[#fde7e9] transition-colors cursor-pointer"
                                                         title="Eliminar registro"
+                                                        aria-label={`Eliminar registro ${log.itemCode}`}
                                                     >
                                                         Eliminar
                                                     </button>
@@ -1694,6 +1796,21 @@ const Inbound = () => {
                 </div>
             </div>
             {scannerOpen && <ScannerModal onScan={handleScan} onClose={() => setScannerOpen(false)} />}
+            <ConfirmDialog
+                open={confirmDialog.open}
+                title={confirmDialog.type === 'archive' ? 'Archivar registros' : 'Eliminar registro'}
+                description={
+                    confirmDialog.type === 'archive'
+                        ? '¿Desea archivar todos los registros actuales y limpiar la base activa?'
+                        : '¿Está seguro de que desea eliminar este registro de recepción?'
+                }
+                confirmText={confirmDialog.type === 'archive' ? 'Archivar' : 'Eliminar'}
+                variant={confirmDialog.type === 'archive' ? 'primary' : 'danger'}
+                isLoading={confirmDialog.isLoading}
+                onConfirm={handleConfirmDialogAction}
+                onCancel={() => !confirmDialog.isLoading && setConfirmDialog({ open: false, type: null, id: null, isLoading: false })}
+            />
+            <ToastContainer position="top-right" autoClose={3000} />
         </>
     );
 };

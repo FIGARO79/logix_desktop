@@ -43,6 +43,12 @@
     color: var(--reconciliation-text);
 }
 
+.reconciliation-page select {
+    padding-top: 0;
+    padding-bottom: 0;
+    line-height: normal;
+}
+
 .reconciliation-page input[type="text"] {
     height: 36px;
 }

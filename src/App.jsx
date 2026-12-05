@@ -1,80 +1,91 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import Layout from './components/Layout';
-
-// Importación estática de páginas para soporte offline total (Desktop & Mobile)
-import Dashboard from './pages/Dashboard';
 import Login from './pages/Login';
-import Reconciliation from './pages/Reconciliation';
-import StockSearch from './pages/StockSearch';
-import PickingAuditHistory from './pages/PickingAuditHistory';
-import Inbound from './pages/Inbound';
-import CycleCounts from './pages/CycleCounts';
-import ExpressAudit from './pages/ExpressAudit';
-import SpotCheck from './pages/SpotCheck';
-import LabelPrinting from './pages/LabelPrinting';
-import Planner from './pages/Planner';
-import PlannerExecution from './pages/PlannerExecution';
-import PickingAudit from './pages/PickingAudit';
-import AdminLogin from './pages/AdminLogin';
-import AdminUsers from './pages/AdminUsers';
-import AdminInventory from './pages/AdminInventory';
-import SlottingConfig from './pages/SlottingConfig';
-import ManageCounts from './pages/ManageCounts';
-import ViewCounts from './pages/ViewCounts';
-import EditCount from './pages/EditCount';
-import InboundHistory from './pages/InboundHistory';
-import Update from './pages/Update';
-import Register from './pages/Register';
-import SetPassword from './pages/SetPassword';
-import PackingListPrint from './pages/PackingListPrint';
-import CycleCountHistory from './pages/CycleCountHistory';
-import DashboardInventario from './pages/DashboardInventario';
-import OccupancyDashboard from './pages/OccupancyDashboard';
-import ManageCountDifferences from './pages/ManageCountDifferences';
-import ManageCycleCountDifferences from './pages/ManageCycleCountDifferences';
-import Shipments from './pages/Shipments';
-import ConsolidatedPackingList from './pages/ConsolidatedPackingList';
-import ErrorPage from './pages/Error';
+import {
+    Dashboard,
+    Reconciliation,
+    StockSearch,
+    PickingAuditHistory,
+    Inbound,
+    CycleCounts,
+    ExpressAudit,
+    SpotCheck,
+    LabelPrinting,
+    Planner,
+    PlannerExecution,
+    PickingAudit,
+    AdminLogin,
+    AdminUsers,
+    AdminInventory,
+    SlottingConfig,
+    ManageCounts,
+    ViewCounts,
+    EditCount,
+    InboundHistory,
+    Update,
+    Register,
+    SetPassword,
+    PackingListPrint,
+    CycleCountHistory,
+    DashboardInventario,
+    OccupancyDashboard,
+    ManageCountDifferences,
+    ManageCycleCountDifferences,
+    Shipments,
+    ConsolidatedPackingList,
+    ErrorPage,
+} from './utils/lazyPages';
 
 import { hasUserPermission, isUserAdmin } from './utils/permissions';
+import ReloadPrompt from './components/ReloadPrompt';
 
-// Componente de carga (para procesos internos)
+let _cachedUserRaw = null;
+let _cachedUserObj = null;
+const getCachedStoredUser = () => {
+    const raw = localStorage.getItem('user');
+    if (!raw) {
+        _cachedUserRaw = null;
+        _cachedUserObj = null;
+        return null;
+    }
+    if (raw === _cachedUserRaw) return _cachedUserObj;
+    _cachedUserRaw = raw;
+    _cachedUserObj = JSON.parse(raw);
+    return _cachedUserObj;
+};
+
+// Componente de carga (para code-splitting y procesos internos)
 const LoadingFallback = () => (
-    <div style={{
-        display: 'flex',
-        justifyContent: 'center',
-        alignItems: 'center',
-        height: '100vh',
-        fontSize: '1.2rem',
-        color: '#0070f3'
-    }}>
+    <div className="flex items-center justify-center h-screen text-[13px] font-['Segoe_UI',Tahoma,sans-serif] font-normal text-black">
         Cargando...
     </div>
 );
 
 // Protected Route Component
 const ProtectedRoute = ({ children, requiredPermission }) => {
-    const userJson = localStorage.getItem('user');
-    if (!userJson) return <Navigate to="/login" replace />;
-
+    let user;
     try {
-        const user = JSON.parse(userJson);
-        const isAdmin = isUserAdmin(user);
-
-        // Si la cuenta no está aprobada, forzar regreso al login
-        if (!isAdmin && user.is_approved === false) {
-            localStorage.removeItem('user');
-            return <Navigate to="/login" replace />;
-        }
-
-        // Verificación de permisos de módulos
-        if (requiredPermission && !hasUserPermission(user, requiredPermission)) {
-            return <Navigate to="/dashboard" replace />;
-        }
+        user = getCachedStoredUser();
     } catch (e) {
         console.error("Error parsing user data", e);
         return <Navigate to="/login" replace />;
+    }
+    if (!user) return <Navigate to="/login" replace />;
+
+    const isAdmin = isUserAdmin(user);
+
+    // Si la cuenta no está aprobada, forzar regreso al login
+    if (!isAdmin && user.is_approved === false) {
+        localStorage.removeItem('user');
+        _cachedUserRaw = null;
+        _cachedUserObj = null;
+        return <Navigate to="/login" replace />;
+    }
+
+    // Verificación de permisos de módulos
+    if (requiredPermission && !hasUserPermission(user, requiredPermission)) {
+        return <Navigate to="/dashboard" replace />;
     }
 
     return children;
@@ -82,12 +93,9 @@ const ProtectedRoute = ({ children, requiredPermission }) => {
 
 // Admin Protected Route Component
 const AdminProtectedRoute = ({ children }) => {
-    const userJson = localStorage.getItem('user');
-    if (!userJson) return <Navigate to="/admin/login" replace />;
-
     try {
-        const user = JSON.parse(userJson);
-        if (!isUserAdmin(user)) {
+        const user = getCachedStoredUser();
+        if (!user || !isUserAdmin(user)) {
             return <Navigate to="/admin/login" replace />;
         }
     } catch (e) {
@@ -97,13 +105,12 @@ const AdminProtectedRoute = ({ children }) => {
     return children;
 };
 
-import ReloadPrompt from './components/ReloadPrompt';
-
 function App() {
     return (
         <Router future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
             <ReloadPrompt />
-            <Routes>
+            <Suspense fallback={<LoadingFallback />}>
+                <Routes>
                 {/* Redirigir raíz a login */}
                     <Route path="/" element={<Navigate to="/login" replace />} />
 
@@ -289,6 +296,7 @@ function App() {
                     {/* Catch-all for 404 */}
                     <Route path="*" element={<ErrorPage />} />
                 </Routes>
+            </Suspense>
         </Router>
     );
 }

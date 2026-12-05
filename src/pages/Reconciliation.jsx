@@ -3,9 +3,11 @@ import { useTabContext as useOutletContext } from '../hooks/useTabContext';
 import { useLanguage } from '../context/LanguageContext';
 import { cacheData, getCachedData } from '../utils/offlineDb';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import * as XLSX from 'xlsx';
 import { exportExcelFileNative } from '../utils/tauriBridge';
 import { getDistinctOperators } from '../utils/tauriApi';
+import { ToastContainer, toast } from 'react-toastify';
+import 'react-toastify/dist/ReactToastify.css';
+import ConfirmDialog from '../components/ConfirmDialog';
 
 const Reconciliation = () => {
     const { setTitle } = useOutletContext();
@@ -21,11 +23,19 @@ const Reconciliation = () => {
     const [filterText, setFilterText] = useState('');
     const deferredFilterText = useDeferredValue(filterText);
     const refetchDebounceRef = useRef(null);
+    const saveSuccessTimerRef = useRef(null);
     const isMountedRef = useRef(true);
     const [sortConfig, setSortConfig] = useState({ key: 'GRN', direction: 'ascending' });
     const [isOfflineData, setIsOfflineData] = useState(false);
     const [filterOnlyDiff, setFilterOnlyDiff] = useState(false);
     const [filterNoDiff, setFilterNoDiff] = useState(false);
+    const [deleteConfirm, setDeleteConfirm] = useState({ open: false, id: null, grnNum: '', isLoading: false });
+
+    useEffect(() => {
+        return () => {
+            if (saveSuccessTimerRef.current) clearTimeout(saveSuccessTimerRef.current);
+        };
+    }, []);
 
     // Cargar lista de operadores para filtro multi-usuario
     useEffect(() => {
@@ -397,14 +407,14 @@ const Reconciliation = () => {
     };
 
     const getSortIcon = (name) => {
-        if (sortConfig.key !== name) return <span className="ml-1 opacity-30">↕</span>;
-        return sortConfig.direction === 'ascending' ? <span className="ml-1">↑</span> : <span className="ml-1">↓</span>;
+        if (sortConfig.key !== name) return <span aria-hidden="true" className="ml-1 opacity-30">↕</span>;
+        return sortConfig.direction === 'ascending' ? <span aria-hidden="true" className="ml-1">↑</span> : <span aria-hidden="true" className="ml-1">↓</span>;
     };
 
     const handleExport = async () => {
         const dataToExport = finalDisplayData.length > 0 ? finalDisplayData : (filteredBySelectors.length > 0 ? filteredBySelectors : rawData);
         if (!dataToExport || dataToExport.length === 0) {
-            alert("No hay datos cargados para exportar.");
+            toast.warning("No hay datos cargados para exportar.");
             return;
         }
 
@@ -426,6 +436,7 @@ const Reconciliation = () => {
             'Fecha': row.Timestamp ? formatDateShort(row.Timestamp) : ''
         }));
 
+        const XLSX = await import('xlsx');
         const worksheet = XLSX.utils.json_to_sheet(formattedData);
         const workbook = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(workbook, worksheet, 'Conciliación');
@@ -505,7 +516,7 @@ const Reconciliation = () => {
         // para garantizar que el archivo siempre contenga las 100% de las líneas (como en logix_react).
         const targetData = filteredBySelectors.length > 0 ? filteredBySelectors : rawData;
         if (targetData.length === 0) {
-            alert("No hay registros filtrados para conciliar y guardar.");
+            toast.warning("No hay registros filtrados para conciliar y guardar.");
             return;
         }
 
@@ -551,17 +562,18 @@ const Reconciliation = () => {
             if (res.ok) {
                 const dataRes = await res.json();
                 setSaveSuccessMsg(`¡Conciliación de GRN ${grnToSave} guardada exitosamente con ID #${dataRes.id}!`);
-                setTimeout(() => {
+                if (saveSuccessTimerRef.current) clearTimeout(saveSuccessTimerRef.current);
+                saveSuccessTimerRef.current = setTimeout(() => {
                     setSaveSuccessMsg('');
                     setShowSaveModal(false);
                     setSaveNotes('');
                 }, 2000);
             } else {
                 const err = await res.json().catch(() => ({}));
-                alert(`Error al guardar conciliación: ${err.detail || err.error || 'Error en servidor'}`);
+                toast.error(`Error al guardar conciliación: ${err.detail || err.error || 'Error en servidor'}`);
             }
         } catch (e) {
-            alert(`Error de conexión al guardar: ${e.message || e}`);
+            toast.error(`Error de conexión al guardar: ${e.message || e}`);
         } finally {
             setIsSaving(false);
         }
@@ -597,14 +609,19 @@ const Reconciliation = () => {
                 setViewingDetail(detail);
             }
         } catch (e) {
-            alert("Error al cargar detalle de la conciliación");
+            toast.error("Error al cargar detalle de la conciliación");
         } finally {
             setIsLoadingDetail(false);
         }
     };
 
-    const handleDeleteSavedRecon = async (id, grnNum) => {
-        if (!confirm(`¿Estás seguro de eliminar el registro histórico de la GRN ${grnNum}?`)) return;
+    const requestDeleteSavedRecon = (id, grnNum) => {
+        setDeleteConfirm({ open: true, id, grnNum: grnNum || '', isLoading: false });
+    };
+
+    const handleConfirmDeleteSavedRecon = async () => {
+        const { id } = deleteConfirm;
+        setDeleteConfirm(prev => ({ ...prev, isLoading: true }));
         try {
             const res = await fetch(`/api/inbound/saved_grn_reconciliations/${id}`, { method: 'DELETE' });
             if (res.ok) {
@@ -612,18 +629,22 @@ const Reconciliation = () => {
                 if (viewingDetail?.header?.id === id) {
                     setViewingDetail(null);
                 }
+                setDeleteConfirm({ open: false, id: null, grnNum: '', isLoading: false });
+                toast.success("Conciliación histórica eliminada.");
             } else {
-                alert("Error al eliminar conciliación");
+                toast.error("Error al eliminar conciliación");
+                setDeleteConfirm(prev => ({ ...prev, isLoading: false }));
             }
         } catch (e) {
-            alert("Error de conexión");
+            toast.error("Error de conexión");
+            setDeleteConfirm(prev => ({ ...prev, isLoading: false }));
         }
     };
 
     // Exportar detalle de conciliación guardada en el historial
     const handleExportSavedDetail = async (detail) => {
         if (!detail || !detail.items || detail.items.length === 0) {
-            alert("No hay ítems para exportar en esta conciliación histórica.");
+            toast.warning("No hay ítems para exportar en esta conciliación histórica.");
             return;
         }
 
@@ -646,6 +667,7 @@ const Reconciliation = () => {
             'Operador': header.reconciled_by || ''
         }));
 
+        const XLSX = await import('xlsx');
         const worksheet = XLSX.utils.json_to_sheet(formattedData);
         const workbook = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(workbook, worksheet, `GRN_${header.grn_number || 'Historial'}`);
@@ -664,14 +686,14 @@ const Reconciliation = () => {
                 if (detail) {
                     await handleExportSavedDetail(detail);
                 } else {
-                    alert("No se encontró el detalle de la conciliación para exportar.");
+                    toast.warning("No se encontró el detalle de la conciliación para exportar.");
                 }
             } else {
-                alert("Error al obtener los datos de la conciliación.");
+                toast.error("Error al obtener los datos de la conciliación.");
             }
         } catch (e) {
             console.error("Error al exportar conciliación desde historial:", e);
-            alert(`Error al exportar: ${e.message || e}`);
+            toast.error(`Error al exportar: ${e.message || e}`);
         }
     };
 
@@ -683,9 +705,10 @@ const Reconciliation = () => {
                     
                     {/* Selector de I.R. */}
                     <div className="w-44 flex flex-col">
-                        <label className="text-[10px] uppercase text-[#616161] mb-0.5 tracking-normal font-normal">Import Ref (I.R.)</label>
+                        <label htmlFor="reconciliation-filter-ir" className="text-[10px] uppercase text-[#616161] mb-0.5 tracking-normal font-normal">Import Ref (I.R.)</label>
                         <div className="relative">
                             <input
+                                id="reconciliation-filter-ir"
                                 list="ir-list"
                                 type="text"
                                 placeholder="TODAS LAS I.R."
@@ -706,9 +729,10 @@ const Reconciliation = () => {
 
                     {/* Selector de GRN */}
                     <div className="w-40 flex flex-col">
-                        <label className="text-[10px] uppercase text-[#616161] mb-0.5 tracking-normal font-normal">Número de GRN</label>
+                        <label htmlFor="reconciliation-filter-grn" className="text-[10px] uppercase text-[#616161] mb-0.5 tracking-normal font-normal">Número de GRN</label>
                         <div className="relative">
                             <input
+                                id="reconciliation-filter-grn"
                                 list="grn-list"
                                 type="text"
                                 placeholder="TODAS LAS GRN"
@@ -725,12 +749,13 @@ const Reconciliation = () => {
                     </div>
 
                     {/* Selector de Operador / Usuario (Multi-Usuario en Red) */}
-                    <div className="w-44 flex flex-col">
-                        <label className="text-[10px] uppercase text-[#616161] mb-0.5 tracking-normal font-normal">Operador / Usuario</label>
+                    <div className="min-w-[195px] flex flex-col">
+                        <label htmlFor="reconciliation-filter-operator" className="text-[10px] uppercase text-[#616161] mb-0.5 tracking-normal font-normal">Operador / Usuario</label>
                         <select
+                            id="reconciliation-filter-operator"
                             value={selectedOperator}
                             onChange={(e) => setSelectedOperator(e.target.value)}
-                            className="w-full h-7 px-2 text-[12px] text-[#1f1f1f] bg-white border border-[#d1d5db] rounded outline-none uppercase focus:border-[#0067c0] font-normal"
+                            className="w-full h-9 px-2.5 py-0 text-[12px] leading-normal text-[#1f1f1f] bg-white border border-[#d1d5db] rounded outline-none uppercase focus:border-[#0067c0] font-normal cursor-pointer"
                         >
                             <option value="all">TODOS LOS OPERADORES</option>
                             {availableOperators.map(op => (
@@ -741,9 +766,10 @@ const Reconciliation = () => {
 
                     {/* Búsqueda General */}
                     <div className="flex-1 min-w-[200px] flex flex-col">
-                        <label className="text-[10px] uppercase text-[#616161] mb-0.5 tracking-normal font-normal">Búsqueda Rápida</label>
+                        <label htmlFor="reconciliation-filter-search" className="text-[10px] uppercase text-[#616161] mb-0.5 tracking-normal font-normal">Búsqueda Rápida</label>
                         <div className="relative">
                             <input
+                                id="reconciliation-filter-search"
                                 type="text"
                                 placeholder="BUSCAR ÍTEM, DESCRIPCIÓN, UBICACIÓN..."
                                 className="w-full h-7 px-2 text-[12px] bg-white border border-[#d1d5db] rounded outline-none text-[#1f1f1f] font-normal uppercase tracking-normal focus:border-[#0067c0]"
@@ -753,11 +779,13 @@ const Reconciliation = () => {
                             />
                             {filterText && (
                                 <button
+                                    type="button"
                                     onClick={() => setFilterText('')}
                                     className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[#707070] hover:text-[#1f1f1f] text-[11px] font-normal cursor-pointer"
                                     title="Limpiar búsqueda"
+                                    aria-label="Borrar búsqueda"
                                 >
-                                    ✕
+                                    <span aria-hidden="true">✕</span>
                                 </button>
                             )}
                         </div>
@@ -892,7 +920,7 @@ const Reconciliation = () => {
                     ) : (
                         <>
                             <div className="overflow-auto max-h-[68vh]">
-                                <table className="w-full text-left border-collapse font-normal">
+                                <table aria-label="Tabla de conciliación" className="w-full text-left border-collapse font-normal">
                                     <thead className="sticky top-0 z-20 font-normal">
                                         <tr className="bg-[#f3f3f3] text-[#201f1e] border-b border-[#d2d0ce] font-normal">
                                             {[
@@ -910,19 +938,23 @@ const Reconciliation = () => {
                                                 { id: 'Motivo', label: 'Motivo / Observación' },
                                                 { id: 'Timestamp', label: 'Fecha' },
                                                 { id: 'Acciones', label: 'Acciones' }
-                                            ].map((head) => (
+                                            ].map((head) => {
+                                                const sortable = !['Acciones', 'Motivo'].includes(head.id);
+                                                return (
                                                 <th
                                                     key={head.id}
-                                                    onClick={() => !['Acciones', 'Motivo'].includes(head.id) && requestSort(head.id)}
-                                                    className={`px-3 py-2 text-[12px] font-semibold text-[#201f1e] bg-[#f3f3f3] border-b border-[#d2d0ce] ${!['Acciones', 'Motivo'].includes(head.id) ? 'cursor-pointer select-none hover:bg-[#edebe9]' : ''} whitespace-nowrap transition-colors`}
+                                                    onClick={() => sortable && requestSort(head.id)}
+                                                    aria-sort={sortable ? (sortConfig.key === head.id ? sortConfig.direction : 'none') : undefined}
+                                                    className={`px-3 py-2 text-[12px] font-normal text-[#201f1e] bg-[#f3f3f3] border-b border-[#d2d0ce] ${sortable ? 'cursor-pointer select-none hover:bg-[#edebe9]' : ''} whitespace-nowrap transition-colors`}
                                                     style={{ borderRight: '1px solid #edebe9' }}
                                                 >
                                                     <div className="flex items-center gap-1">
                                                         {head.label}
-                                                        {!['Acciones', 'Motivo'].includes(head.id) && getSortIcon(head.id)}
+                                                        {sortable && getSortIcon(head.id)}
                                                     </div>
                                                 </th>
-                                            ))}
+                                                );
+                                            })}
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -935,7 +967,7 @@ const Reconciliation = () => {
                                                     <tr
                                                          key={idx}
                                                          className="transition-colors hover:z-10 relative font-normal text-[11.5px]"
-                                                         style={{ background: idx % 2 === 0 ? '#fff' : '#fafafa' }}
+                                                         style={{ background: idx % 2 === 0 ? '#fff' : '#fafafa', contentVisibility: 'auto', containIntrinsicSize: 'auto 28px' }}
                                                          onMouseEnter={e => e.currentTarget.style.background = '#edf3f9'}
                                                          onMouseLeave={e => e.currentTarget.style.background = idx % 2 === 0 ? '#fff' : '#fafafa'}
                                                      >
@@ -1026,7 +1058,7 @@ const Reconciliation = () => {
                                                  setRowsPerPage(val);
                                                  setCurrentPage(1);
                                              }}
-                                             className="h-6 px-1.5 bg-white border border-[#d1d5db] text-[#1f1f1f] text-[11px] font-normal rounded cursor-pointer outline-none hover:border-[#0067c0]"
+                                             className="!w-auto min-w-[72px] h-7 px-2 py-0 bg-white border border-[#d1d5db] text-[#1f1f1f] text-[11.5px] leading-normal font-normal rounded cursor-pointer outline-none hover:border-[#0067c0]"
                                          >
                                              <option value={50}>50</option>
                                              <option value={100}>100</option>
@@ -1152,7 +1184,7 @@ const Reconciliation = () => {
                                 <select
                                     value={editReason}
                                     onChange={(e) => setEditReason(e.target.value)}
-                                    className="w-full h-7 px-2 text-[12px] bg-white border border-[#d1d5db] rounded outline-none font-normal focus:border-[#0067c0]"
+                                    className="w-full h-9 px-2.5 py-0 text-[12px] leading-normal bg-white border border-[#d1d5db] rounded outline-none font-normal focus:border-[#0067c0] cursor-pointer"
                                 >
                                     <option value="">-- Seleccionar Motivo --</option>
                                     <option value="Sin Diferencia / Conforme">Sin Diferencia / Conforme</option>
@@ -1457,7 +1489,8 @@ const Reconciliation = () => {
                                                                     Exportar
                                                                 </button>
                                                                 <button
-                                                                    onClick={() => handleDeleteSavedRecon(rec.id, rec.grn_number)}
+                                                                    type="button"
+                                                                    onClick={() => requestDeleteSavedRecon(rec.id, rec.grn_number)}
                                                                     className="h-6 px-2 text-[11px] font-normal text-[#a80000] hover:bg-[#fef2f2] border border-[#fecaca] rounded cursor-pointer transition-colors"
                                                                     title="Eliminar"
                                                                 >
@@ -1480,6 +1513,17 @@ const Reconciliation = () => {
                     </div>
                 </div>
             )}
+            <ConfirmDialog
+                open={deleteConfirm.open}
+                title="Eliminar conciliación guardada"
+                description={`¿Estás seguro de eliminar el registro histórico de la GRN ${deleteConfirm.grnNum}?`}
+                confirmText="Eliminar"
+                variant="danger"
+                isLoading={deleteConfirm.isLoading}
+                onConfirm={handleConfirmDeleteSavedRecon}
+                onCancel={() => !deleteConfirm.isLoading && setDeleteConfirm({ open: false, id: null, grnNum: '', isLoading: false })}
+            />
+            <ToastContainer position="top-right" autoClose={3000} />
         </div>
     );
 };

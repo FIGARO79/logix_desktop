@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Link, useLocation, useNavigate, matchPath } from 'react-router-dom';
 import { useOffline } from '../hooks/useOffline';
 import { checkAndSyncIfNeeded } from '../utils/syncManager';
@@ -6,36 +6,38 @@ import '../styles/Layout.css';
 import { TabProvider } from '../hooks/useTabContext';
 import { useLanguage } from '../context/LanguageContext';
 
-// Importación de componentes para Keep-Alive
-import Dashboard from '../pages/Dashboard';
-import Reconciliation from '../pages/Reconciliation';
-import StockSearch from '../pages/StockSearch';
-import PickingAuditHistory from '../pages/PickingAuditHistory';
-import Inbound from '../pages/Inbound';
-import CycleCounts from '../pages/CycleCounts';
-import ExpressAudit from '../pages/ExpressAudit';
-import SpotCheck from '../pages/SpotCheck';
-import LabelPrinting from '../pages/LabelPrinting';
-import Planner from '../pages/Planner';
-import PlannerExecution from '../pages/PlannerExecution';
-import PickingAudit from '../pages/PickingAudit';
-import AdminLogin from '../pages/AdminLogin';
-import AdminInventory from '../pages/AdminInventory';
-import AdminUsers from '../pages/AdminUsers';
-import SlottingConfig from '../pages/SlottingConfig';
-import ManageCounts from '../pages/ManageCounts';
-import ViewCounts from '../pages/ViewCounts';
-import EditCount from '../pages/EditCount';
-import InboundHistory from '../pages/InboundHistory';
-import Update from '../pages/Update';
-import CycleCountHistory from '../pages/CycleCountHistory';
-import DashboardInventario from './../pages/DashboardInventario';
-import OccupancyDashboard from '../pages/OccupancyDashboard';
-import ManageCountDifferences from '../pages/ManageCountDifferences';
-import ManageCycleCountDifferences from '../pages/ManageCycleCountDifferences';
-import Shipments from '../pages/Shipments';
-import PackingListPrint from '../pages/PackingListPrint';
-import ConsolidatedPackingList from '../pages/ConsolidatedPackingList';
+// Importación lazy de componentes para Keep-Alive y code-splitting
+import {
+    Dashboard,
+    Reconciliation,
+    StockSearch,
+    PickingAuditHistory,
+    Inbound,
+    CycleCounts,
+    ExpressAudit,
+    SpotCheck,
+    LabelPrinting,
+    Planner,
+    PlannerExecution,
+    PickingAudit,
+    AdminLogin,
+    AdminInventory,
+    AdminUsers,
+    SlottingConfig,
+    ManageCounts,
+    ViewCounts,
+    EditCount,
+    InboundHistory,
+    Update,
+    CycleCountHistory,
+    DashboardInventario,
+    OccupancyDashboard,
+    ManageCountDifferences,
+    ManageCycleCountDifferences,
+    Shipments,
+    PackingListPrint,
+    ConsolidatedPackingList,
+} from '../utils/lazyPages';
 import NetworkSettingsModal from './NetworkSettingsModal';
 import PrinterSettingsModal from './PrinterSettingsModal';
 import DesktopMenuBar from './DesktopMenuBar';
@@ -238,7 +240,13 @@ const TabContentWrapper = React.memo(({ tab, isActive, onTitleChange, onReturnHo
         >
             <TabProvider value={contextValue}>
                 {initialized ? (
-                    <Component setTitle={tabSetTitle} {...resolved.params} />
+                    <Suspense fallback={
+                        <div className="flex items-center justify-center h-full text-[13px] font-['Segoe_UI',Tahoma,sans-serif] font-normal text-black bg-[#fafafa]">
+                            <span>Cargando módulo...</span>
+                        </div>
+                    }>
+                        <Component setTitle={tabSetTitle} {...resolved.params} />
+                    </Suspense>
                 ) : (
                     <div className="flex items-center justify-center h-full text-segoe-ui text-normal uppercase tracking-tight bg-[#fafafa]">
                         <span>Cargando módulo...</span>

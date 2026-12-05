@@ -19,7 +19,7 @@ export default defineConfig({
         }
     },
     build: {
-        target: process.env.TAURI_PLATFORM == 'windows' ? 'chrome105' : 'safari13',
+        target: process.env.TAURI_PLATFORM == 'windows' ? 'chrome114' : 'safari15',
         minify: !process.env.TAURI_DEBUG,
         sourcemap: !!process.env.TAURI_DEBUG,
         rollupOptions: {
@@ -29,19 +29,25 @@ export default defineConfig({
                         if (id.includes('react/') || id.includes('react-dom/') || id.includes('react-router-dom/')) {
                             return 'react-vendor';
                         }
+                        if (id.includes('@tanstack/react-query')) {
+                            return 'query-vendor';
+                        }
+                        if (id.includes('xlsx')) {
+                            return 'xlsx-vendor';
+                        }
                         if (id.includes('react-toastify') || id.includes('react-to-print')) {
                             return 'ui-vendor';
                         }
                         if (id.includes('html5-qrcode') || id.includes('qrcode')) {
                             return 'scanner-vendor';
                         }
-                        if (id.includes('axios')) {
+                        if (id.includes('axios') || id.includes('idb')) {
                             return 'http-vendor';
                         }
                     }
                 }
             }
         },
-        chunkSizeWarningLimit: 1000
+        chunkSizeWarningLimit: 600
     }
 })
