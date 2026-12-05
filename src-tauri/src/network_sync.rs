@@ -127,47 +127,54 @@ pub fn detect_environment() -> NetworkEnvironment {
 pub fn ensure_desktop_shortcut() -> Result<bool, String> {
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
         if let Ok(exe_path) = std::env::current_exe() {
-            if let Ok(user_profile) = std::env::var("USERPROFILE") {
-                let desktop = PathBuf::from(user_profile).join("Desktop");
-                let shortcut = desktop.join("Logix WMS.lnk");
-                if !shortcut.exists() && desktop.exists() {
-                    let ps_cmd = format!(
-                        "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('{}'); $s.TargetPath = '{}'; $s.Description = 'Logix WMS Portable'; $s.Save()",
-                        shortcut.to_string_lossy().replace('\'', "''"),
-                        exe_path.to_string_lossy().replace('\'', "''")
-                    );
-                    let res = std::process::Command::new("powershell")
-                        .args([
-                            "-NoProfile",
-                            "-NonInteractive",
-                            "-WindowStyle",
-                            "Hidden",
-                            "-Command",
-                            &ps_cmd,
-                        ])
-                        .output();
-                    match res {
-                        Ok(out) => {
-                            if out.status.success() {
-                                eprintln!(
-                                    "[network_sync] Acceso directo creado en: {}",
-                                    shortcut.display()
-                                );
-                                return Ok(true);
-                            } else {
-                                let err_str = String::from_utf8_lossy(&out.stderr);
-                                return Err(format!(
-                                    "Error de PowerShell al crear acceso directo: {}",
-                                    err_str
-                                ));
-                            }
+            let exe_escaped = exe_path.to_string_lossy().replace('\'', "''");
+            // Usar [Environment]::GetFolderPath('Desktop') para soportar Escritorio redirigido por OneDrive
+            let ps_cmd = format!(
+                "$desktop = [Environment]::GetFolderPath('Desktop'); \
+                 if ([string]::IsNullOrWhiteSpace($desktop) -or -not (Test-Path $desktop)) {{ exit 2 }}; \
+                 $lnk = Join-Path $desktop 'Logix WMS.lnk'; \
+                 if (Test-Path $lnk) {{ Write-Output 'EXISTS'; exit 0 }}; \
+                 $ws = New-Object -ComObject WScript.Shell; \
+                 $s = $ws.CreateShortcut($lnk); \
+                 $s.TargetPath = '{}'; \
+                 $s.Description = 'Logix WMS Portable'; \
+                 $s.Save(); \
+                 Write-Output 'CREATED'",
+                exe_escaped
+            );
+            let res = std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    &ps_cmd,
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            match res {
+                Ok(out) => {
+                    if out.status.success() {
+                        let stdout = String::from_utf8_lossy(&out.stdout);
+                        if stdout.contains("CREATED") {
+                            eprintln!("[network_sync] Acceso directo creado en Escritorio del usuario.");
+                            return Ok(true);
                         }
-                        Err(e) => return Err(e.to_string()),
+                        return Ok(false); // Ya existe
+                    } else {
+                        let err_str = String::from_utf8_lossy(&out.stderr);
+                        return Err(format!(
+                            "Error de PowerShell al crear acceso directo: {}",
+                            err_str.trim()
+                        ));
                     }
-                } else if shortcut.exists() {
-                    return Ok(false); // Ya existe
                 }
+                Err(e) => return Err(e.to_string()),
             }
         }
     }

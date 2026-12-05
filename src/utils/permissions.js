@@ -37,8 +37,6 @@ export const SIDEBAR_MODULES = [
     { key: 'admin_users', name: 'Gestión Usuarios', category: 'Sistema', path: '/admin/users', adminOnly: true },
 ];
 
-export const MODULES = SIDEBAR_MODULES.map(m => m.key);
-
 export const MODULE_NAMES = SIDEBAR_MODULES.reduce((acc, m) => {
     acc[m.key] = m.name;
     return acc;
@@ -70,7 +68,7 @@ const LEGACY_BLOCKS = {
  * Mapeo estricto de rutas a permisos individuales requeridos.
  * null o undefined significa público / para cualquier usuario autenticado (ej. /dashboard).
  */
-export const ROUTE_PERMISSIONS = {
+const ROUTE_PERMISSIONS = {
     '/dashboard': null,
     '/stock': 'stock',
     '/inbound': 'inbound',

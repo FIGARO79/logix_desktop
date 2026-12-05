@@ -207,13 +207,13 @@ fn handle_request(
                          SELECT username FROM users WHERE is_approved = 1"
                     );
                     match stmt {
-                        Ok(mut s) => {
-                            let ops: Vec<String> = s.query_map([], |row| row.get(0))
-                                .unwrap()
-                                .flatten()
-                                .collect();
-                            json_response(200, json!({ "success": true, "operators": ops }))
-                        }
+                        Ok(mut s) => match s.query_map([], |row| row.get::<_, String>(0)) {
+                            Ok(rows) => {
+                                let ops: Vec<String> = rows.flatten().collect();
+                                json_response(200, json!({ "success": true, "operators": ops }))
+                            }
+                            Err(e) => json_response(500, json!({ "success": false, "error": e.to_string() })),
+                        },
                         Err(e) => json_response(500, json!({ "success": false, "error": e.to_string() })),
                     }
                 }
@@ -246,44 +246,62 @@ fn handle_request(
         }
 
         (&Method::Get, "/api/counts") => {
-            // Filtrado opcional por operador ?operator=...
-            let operator = url_raw.split("operator=").nth(1)
-                .map(|s| s.split('&').next().unwrap_or("").to_string());
+            // Filtrado opcional por operador ?operator=... con parámetros preparados (sin SQL injection)
+            let operator = url_raw
+                .split('?')
+                .nth(1)
+                .and_then(|qs| {
+                    qs.split('&').find_map(|pair| {
+                        let mut kv = pair.splitn(2, '=');
+                        if kv.next() == Some("operator") {
+                            kv.next().map(|v| v.replace("%20", " ").replace('+', " ").trim().to_string())
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .filter(|op| !op.is_empty() && !op.eq_ignore_ascii_case("all"));
 
             match db.get_connection() {
                 Ok(conn) => {
-                    let query = if let Some(ref op) = operator {
-                        if !op.is_empty() && op != "all" {
-                            format!("SELECT id, session_id, count_type, item_code, description, location, counted_qty, stage, user_id, status, unit_cost, timestamp FROM counts WHERE user_id = '{}' ORDER BY id DESC LIMIT 1000", op)
-                        } else {
-                            "SELECT id, session_id, count_type, item_code, description, location, counted_qty, stage, user_id, status, unit_cost, timestamp FROM counts ORDER BY id DESC LIMIT 1000".to_string()
-                        }
-                    } else {
-                        "SELECT id, session_id, count_type, item_code, description, location, counted_qty, stage, user_id, status, unit_cost, timestamp FROM counts ORDER BY id DESC LIMIT 1000".to_string()
+                    let map_count_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<Value> {
+                        Ok(json!({
+                            "id": row.get::<_, Option<i64>>(0)?,
+                            "session_id": row.get::<_, Option<i64>>(1)?,
+                            "count_type": row.get::<_, String>(2)?,
+                            "item_code": row.get::<_, String>(3)?,
+                            "description": row.get::<_, Option<String>>(4)?,
+                            "location": row.get::<_, String>(5)?,
+                            "counted_qty": row.get::<_, f64>(6)?,
+                            "stage": row.get::<_, i32>(7)?,
+                            "user_id": row.get::<_, String>(8)?,
+                            "status": row.get::<_, String>(9)?,
+                            "unit_cost": row.get::<_, Option<f64>>(10)?,
+                            "timestamp": row.get::<_, String>(11)?,
+                        }))
                     };
 
-                    match conn.prepare(&query) {
-                        Ok(mut stmt) => {
-                            let records: Vec<Value> = stmt.query_map([], |row| {
-                                Ok(json!({
-                                    "id": row.get::<_, Option<i64>>(0)?,
-                                    "session_id": row.get::<_, Option<i64>>(1)?,
-                                    "count_type": row.get::<_, String>(2)?,
-                                    "item_code": row.get::<_, String>(3)?,
-                                    "description": row.get::<_, Option<String>>(4)?,
-                                    "location": row.get::<_, String>(5)?,
-                                    "counted_qty": row.get::<_, f64>(6)?,
-                                    "stage": row.get::<_, i32>(7)?,
-                                    "user_id": row.get::<_, String>(8)?,
-                                    "status": row.get::<_, String>(9)?,
-                                    "unit_cost": row.get::<_, Option<f64>>(10)?,
-                                    "timestamp": row.get::<_, String>(11)?,
-                                }))
-                            }).unwrap().flatten().collect();
+                    let records_res: Result<Vec<Value>, String> = if let Some(ref op) = operator {
+                        conn.prepare("SELECT id, session_id, count_type, item_code, description, location, counted_qty, stage, user_id, status, unit_cost, timestamp FROM counts WHERE user_id = ?1 ORDER BY id DESC LIMIT 1000")
+                            .map_err(|e| e.to_string())
+                            .and_then(|mut stmt| {
+                                stmt.query_map(params![op], map_count_row)
+                                    .map(|rows| rows.flatten().collect())
+                                    .map_err(|e| e.to_string())
+                            })
+                    } else {
+                        conn.prepare("SELECT id, session_id, count_type, item_code, description, location, counted_qty, stage, user_id, status, unit_cost, timestamp FROM counts ORDER BY id DESC LIMIT 1000")
+                            .map_err(|e| e.to_string())
+                            .and_then(|mut stmt| {
+                                stmt.query_map([], map_count_row)
+                                    .map(|rows| rows.flatten().collect())
+                                    .map_err(|e| e.to_string())
+                            })
+                    };
 
-                            json_response(200, json!({ "success": true, "counts": records }))
-                        }
-                        Err(e) => json_response(500, json!({ "success": false, "error": e.to_string() })),
+                    match records_res {
+                        Ok(records) => json_response(200, json!({ "success": true, "counts": records })),
+                        Err(e) => json_response(500, json!({ "success": false, "error": e })),
                     }
                 }
                 Err(e) => json_response(500, json!({ "success": false, "error": e.to_string() })),
@@ -358,19 +376,21 @@ fn handle_request(
             match db.get_connection() {
                 Ok(conn) => {
                     match conn.prepare("SELECT item_code, description, bin_location, system_qty, unit_cost FROM inventory_items LIMIT 5000") {
-                        Ok(mut stmt) => {
-                            let items: Vec<Value> = stmt.query_map([], |row| {
-                                Ok(json!({
-                                    "item_code": row.get::<_, String>(0)?,
-                                    "description": row.get::<_, Option<String>>(1)?,
-                                    "bin_location": row.get::<_, Option<String>>(2)?,
-                                    "system_qty": row.get::<_, Option<f64>>(3)?,
-                                    "unit_cost": row.get::<_, Option<f64>>(4)?,
-                                }))
-                            }).unwrap().flatten().collect();
-
-                            json_response(200, json!({ "success": true, "items": items }))
-                        }
+                        Ok(mut stmt) => match stmt.query_map([], |row| {
+                            Ok(json!({
+                                "item_code": row.get::<_, String>(0)?,
+                                "description": row.get::<_, Option<String>>(1)?,
+                                "bin_location": row.get::<_, Option<String>>(2)?,
+                                "system_qty": row.get::<_, Option<f64>>(3)?,
+                                "unit_cost": row.get::<_, Option<f64>>(4)?,
+                            }))
+                        }) {
+                            Ok(rows) => {
+                                let items: Vec<Value> = rows.flatten().collect();
+                                json_response(200, json!({ "success": true, "items": items }))
+                            }
+                            Err(e) => json_response(500, json!({ "success": false, "error": e.to_string() })),
+                        },
                         Err(e) => json_response(500, json!({ "success": false, "error": e.to_string() })),
                     }
                 }

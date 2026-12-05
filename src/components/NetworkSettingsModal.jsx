@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { startHostServer, stopHostServer, getHostServerInfo, getNetworkEnvironment, createDesktopShortcut } from '../utils/tauriApi';
-import { getNetworkConfig, saveNetworkConfig, testHostConnection } from '../utils/networkHostClient';
+import { getNetworkConfig, saveNetworkConfig, testHostConnection, normalizeHostUrl } from '../utils/networkHostClient';
 
 const NetworkSettingsModal = ({ isOpen, onClose }) => {
     const [mode, setMode] = useState('standalone');
@@ -106,11 +106,13 @@ const NetworkSettingsModal = ({ isOpen, onClose }) => {
         setTestStatus(null);
         const res = await testHostConnection(remoteHostUrl);
         if (res.success) {
+            const normalized = res.normalizedUrl || normalizeHostUrl(remoteHostUrl);
+            setRemoteHostUrl(normalized);
             setTestStatus({
                 type: 'success',
                 text: 'Conexión establecida correctamente con el Servidor Central (' + (res.data?.server_name || 'Logix Host') + ')'
             });
-            saveNetworkConfig({ mode: 'client', hostUrl: remoteHostUrl.trim() });
+            saveNetworkConfig({ mode: 'client', hostUrl: normalized });
         } else {
             setTestStatus({
                 type: 'error',
@@ -120,24 +122,30 @@ const NetworkSettingsModal = ({ isOpen, onClose }) => {
         setLoading(false);
     };
 
-    const handleSave = () => {
+    const handleSave = async () => {
         if (mode === 'standalone') {
             if (serverInfo?.running) {
-                handleStopHost();
+                await handleStopHost();
             }
             saveNetworkConfig({ mode: 'standalone' });
         } else if (mode === 'host') {
-            saveNetworkConfig({ mode: 'host', port: Number(hostPort) || 8088 });
+            const parsedPort = Math.min(65535, Math.max(1024, Number(hostPort) || 8088));
+            saveNetworkConfig({ mode: 'host', port: parsedPort });
         } else if (mode === 'client') {
-            saveNetworkConfig({ mode: 'client', hostUrl: remoteHostUrl.trim() });
+            const normalized = normalizeHostUrl(remoteHostUrl);
+            saveNetworkConfig({ mode: 'client', hostUrl: normalized });
         }
         onClose();
     };
 
-    const handleCopyIp = (url, ip) => {
-        navigator.clipboard.writeText(url);
-        setCopiedIp(ip);
-        setTimeout(() => setCopiedIp(null), 2000);
+    const handleCopyIp = async (url, ip) => {
+        try {
+            await navigator.clipboard.writeText(url);
+            setCopiedIp(ip);
+            setTimeout(() => setCopiedIp(null), 2000);
+        } catch (err) {
+            console.warn('No se pudo copiar al portapapeles:', err);
+        }
     };
 
     if (!isOpen) return null;
@@ -145,9 +153,9 @@ const NetworkSettingsModal = ({ isOpen, onClose }) => {
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-[1px] p-4">
             {/* Ventana Estilo Windows 11 Limpio */}
-            <div className="bg-[#f3f3f3] border border-[#d1d5db] shadow-xl rounded-lg w-full max-w-md overflow-hidden flex flex-col text-[#1f1f1f] font-['Segoe_UI',Tahoma,sans-serif]">
+            <div className="bg-[#f3f3f3] border border-[#d1d5db] shadow-xl rounded-lg w-full max-w-lg max-h-[90vh] overflow-hidden flex flex-col text-[#1f1f1f] font-['Segoe_UI',Tahoma,sans-serif]">
                 {/* Modern Window Title Bar */}
-                <div className="h-9 px-3 bg-[#fbfbfb] border-b border-[#e5e5e5] flex items-center justify-between select-none">
+                <div className="h-9 px-3 bg-[#fbfbfb] border-b border-[#e5e5e5] flex items-center justify-between select-none shrink-0">
                     <span className="text-[12px] font-normal text-[#1f1f1f]">
                         Configuración de red local
                     </span>
@@ -162,7 +170,7 @@ const NetworkSettingsModal = ({ isOpen, onClose }) => {
                 </div>
 
                 {/* Dialog Content Area */}
-                <div className="p-3.5 space-y-3 text-[12px]">
+                <div className="p-3.5 space-y-3 text-[12px] overflow-y-auto">
                     {/* Entorno Descentralizado Detectado */}
                     {networkEnv && (
                         <div className="bg-[#f9f9f9] border border-[#d2d0ce] rounded p-3 text-[11.5px] space-y-2">
@@ -221,11 +229,17 @@ const NetworkSettingsModal = ({ isOpen, onClose }) => {
                             <select
                                 value={mode}
                                 onChange={(e) => setMode(e.target.value)}
-                                className="w-full h-7 px-2 text-[12px] bg-white border border-[#d1d5db] rounded outline-none focus:border-[#0067c0] text-[#1f1f1f] font-normal"
+                                className="w-full min-h-[34px] h-auto py-1.5 pl-2.5 pr-7 text-[12.5px] leading-snug bg-white border border-[#d1d5db] rounded outline-none focus:border-[#0067c0] text-[#1f1f1f] font-normal cursor-pointer box-border"
                             >
-                                <option value="standalone">Standalone (Uso local independiente)</option>
-                                <option value="host">Servidor Central (Compartir base de datos)</option>
-                                <option value="client">Terminal Cliente (Conectar a servidor central)</option>
+                                <option value="standalone" className="py-1.5 text-[12.5px] text-[#1f1f1f] bg-white">
+                                    Standalone (Uso local independiente)
+                                </option>
+                                <option value="host" className="py-1.5 text-[12.5px] text-[#1f1f1f] bg-white">
+                                    Servidor Central (Compartir base de datos)
+                                </option>
+                                <option value="client" className="py-1.5 text-[12.5px] text-[#1f1f1f] bg-white">
+                                    Terminal Cliente (Conectar a servidor central)
+                                </option>
                             </select>
                             <span className="text-[11px] text-[#7f7f7f] font-normal block leading-tight">
                                 {mode === 'standalone' && 'Almacena registros únicamente en la base de datos local del equipo.'}
@@ -390,7 +404,7 @@ const NetworkSettingsModal = ({ isOpen, onClose }) => {
                 </div>
 
                 {/* Dialog Footer */}
-                <div className="h-11 bg-[#f3f3f3] border-t border-[#e5e5e5] px-3.5 flex items-center justify-end gap-2">
+                <div className="h-11 bg-[#f3f3f3] border-t border-[#e5e5e5] px-3.5 flex items-center justify-end gap-2 shrink-0">
                     <button
                         type="button"
                         onClick={onClose}

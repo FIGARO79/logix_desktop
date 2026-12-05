@@ -44,7 +44,7 @@ pub struct InboundItemFinderResult {
     pub default_qty_grn: f64,
     pub xdock_total: f64,
     pub xdock_pending: f64,
-    pub xdock_customers: Vec<String>,
+    pub xdock_customers: Vec<Value>,
     pub expected_breakdown: Vec<ExpectedBreakdown>,
     pub suggested_bin: Option<String>,
 }
@@ -548,7 +548,7 @@ pub fn find_item_inbound(
     let mut expected_breakdown = Vec::new();
     let mut default_qty_grn = 0.0;
     let mut xdock_total = 0.0;
-    let mut xdock_customers = Vec::new();
+    let mut raw_xdock_customers: Vec<Value> = Vec::new();
 
     let ir_stripped = ir_clean
         .trim_start_matches("IR-")
@@ -706,8 +706,8 @@ pub fn find_item_inbound(
                     }
                     if let Some(custs) = x_obj.get("customers").and_then(|v| v.as_array()) {
                         for c in custs {
-                            if let Some(cs) = c.as_str() {
-                                xdock_customers.push(cs.to_string());
+                            if c.is_object() || c.is_string() {
+                                raw_xdock_customers.push(c.clone());
                             }
                         }
                     }
@@ -737,11 +737,10 @@ pub fn find_item_inbound(
                     }
                     if let Some(custs) = x_obj.get("customers").and_then(|v| v.as_array()) {
                         for c in custs {
-                            if let Some(cs) = c.as_str() {
-                                let s = cs.to_string();
-                                if !xdock_customers.contains(&s) {
-                                    xdock_customers.push(s);
-                                }
+                            if (c.is_object() || c.is_string())
+                                && !raw_xdock_customers.contains(c)
+                            {
+                                raw_xdock_customers.push(c.clone());
                             }
                         }
                     }
@@ -832,9 +831,13 @@ pub fn find_item_inbound(
         expected_breakdown = po_fallback_breakdown;
     }
 
-    // 3. Cantidad recibida acumulada en SQLite para calcular xdock_pending
+    // 3. Cantidad recibida acumulada en SQLite (solo logs activos) para calcular xdock_pending
     let mut stmt_accum = conn.prepare(
-        "SELECT SUM(qty_received) FROM inbound_logs WHERE UPPER(item_code) = ?1 AND UPPER(import_reference) = ?2",
+        "SELECT COALESCE(SUM(qty_received), 0.0)
+         FROM inbound_logs
+         WHERE UPPER(item_code) = ?1
+           AND UPPER(import_reference) = ?2
+           AND (archived_at IS NULL OR archived_at = '')",
     )?;
     let cumulative_received: f64 = stmt_accum
         .query_row(params![found_code, ir_clean], |row| row.get(0))
@@ -842,39 +845,98 @@ pub fn find_item_inbound(
 
     let xdock_pending = (xdock_total - cumulative_received).max(0.0);
 
-    // 4. Calcular sugerencia de slotting si el ítem no tiene ubicación asignada o si es N/A
-    let mut suggested_bin = None;
-    let current_bin_clean = bin_location.trim().to_uppercase();
-    let is_missing_bin = current_bin_clean.is_empty()
-        || current_bin_clean == "N/A"
-        || current_bin_clean == "SIN UBICACION"
-        || current_bin_clean == "NONE"
-        || current_bin_clean == "0"
-        || current_bin_clean == "-";
+    // Deducir secuencialmente lo recibido para actualizar cantidades pendientes por cliente (igual que logix_react)
+    let mut xdock_customers: Vec<Value> = Vec::new();
+    let mut rem_deduct = cumulative_received;
+    for c in raw_xdock_customers {
+        if let Some(obj) = c.as_object() {
+            let c_qty = obj.get("qty").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            if rem_deduct >= c_qty && c_qty > 0.0 {
+                rem_deduct -= c_qty;
+            } else {
+                let pending_c_qty = (c_qty - rem_deduct).max(0.0);
+                rem_deduct = 0.0;
+                let mut copy_obj = obj.clone();
+                copy_obj.insert("qty".to_string(), Value::from(pending_c_qty));
+                copy_obj.insert("original_qty".to_string(), Value::from(c_qty));
+                xdock_customers.push(Value::Object(copy_obj));
+            }
+        } else {
+            xdock_customers.push(c);
+        }
+    }
 
-    if is_missing_bin {
+    // 4. Ubicación efectiva (última reubicación activa o maestro) + Slotting proactivo (igual que logix_react)
+    let is_non_physical_bin = |b: &str| -> bool {
+        let u = b.trim().to_uppercase();
+        matches!(
+            u.as_str(),
+            "" | "N/A"
+                | "NONE"
+                | "SIN UBICACION"
+                | "SIN_UBICACION"
+                | "PUTAWAY"
+                | "STAGE"
+                | "TRANSITO"
+                | "RECIBO"
+                | "RECEPCION"
+                | "XDOCK"
+                | "0"
+                | "-"
+        )
+    };
+
+    let latest_relocated_bin: Option<String> = conn
+        .query_row(
+            "SELECT relocated_bin
+             FROM inbound_logs
+             WHERE UPPER(item_code) = ?1
+               AND relocated_bin IS NOT NULL
+               AND TRIM(relocated_bin) != ''
+               AND (archived_at IS NULL OR archived_at = '')
+             ORDER BY id DESC
+             LIMIT 1",
+            params![found_code],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !is_non_physical_bin(s));
+
+    let effective_bin_location = latest_relocated_bin
+        .clone()
+        .unwrap_or_else(|| bin_location.clone());
+
+    let mut suggested_bin = if latest_relocated_bin.is_some() {
+        // Si ya fue reubicado en recepción, respetar la decisión del operador
+        None
+    } else {
         let slotting_path = std::path::Path::new(po_json_path)
             .parent()
             .map(|p| p.join("slotting_parameters.json"))
             .unwrap_or_else(|| std::path::PathBuf::from("./data/slotting_parameters.json"));
 
-        suggested_bin = crate::slotting::calculate_suggested_bin(
+        crate::slotting::calculate_suggested_bin(
             conn,
             slotting_path
                 .to_str()
                 .unwrap_or("./data/slotting_parameters.json"),
             &found_code,
             &description,
-            &bin_location,
+            &effective_bin_location,
             weight,
             &sic_code,
-        );
+        )
+    };
+
+    if suggested_bin.as_deref() == Some(effective_bin_location.as_str()) {
+        suggested_bin = None;
     }
 
     Ok(InboundItemFinderResult {
         item_code: found_code,
         description,
-        bin_location,
+        bin_location: effective_bin_location,
         additional_bins,
         weight,
         item_type,
@@ -1448,6 +1510,8 @@ pub struct InboundReconciliationRow {
     pub waybill: String,
     #[serde(rename = "GRN")]
     pub grn: String,
+    #[serde(rename = "Order_Number")]
+    pub order_number: String,
     #[serde(rename = "Order_Line")]
     pub order_line: String,
     #[serde(rename = "Codigo_Item")]
@@ -1491,6 +1555,7 @@ pub struct InboundReconciliationResponse {
 struct JsonFileCache {
     path: String,
     mtime: Option<std::time::SystemTime>,
+    len: u64,
     data: Option<Value>,
 }
 
@@ -1535,13 +1600,16 @@ fn read_cached_json_file(
         }
     };
 
-    let current_mtime = std::fs::metadata(&actual_path)
-        .ok()
-        .and_then(|m| m.modified().ok());
+    let meta = std::fs::metadata(&actual_path).ok();
+    let current_mtime = meta.as_ref().and_then(|m| m.modified().ok());
+    let current_len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
 
     if let Ok(guard) = cache_lock.read() {
         if let Some(ref cache) = *guard {
-            if cache.path == actual_path && cache.mtime == current_mtime && current_mtime.is_some()
+            if cache.path == actual_path
+                && cache.mtime == current_mtime
+                && cache.len == current_len
+                && current_mtime.is_some()
             {
                 return cache.data.clone();
             }
@@ -1553,10 +1621,583 @@ fn read_cached_json_file(
         *guard = Some(JsonFileCache {
             path: actual_path,
             mtime: current_mtime,
+            len: current_len,
             data: val.clone(),
         });
     }
     val
+}
+
+fn parse_grn_tokens(val: &str) -> Vec<String> {
+    val.trim()
+        .to_uppercase()
+        .split(|c: char| matches!(c, ',' | '/' | ';' | '-') || c.is_whitespace())
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+fn is_invalid_ir_token(val: &str) -> bool {
+    matches!(val, "" | "SIN I.R. MAESTRA" | "VARIAS")
+}
+
+fn is_invalid_grn_token(val: &str) -> bool {
+    matches!(val, "" | "SIN" | "GRN" | "VARIAS" | "N/A" | "NA")
+}
+
+fn unique_ir_count(pairs: &HashSet<(String, String)>) -> usize {
+    let mut irs: HashSet<&str> = HashSet::with_capacity(pairs.len());
+    for (ir, _) in pairs {
+        irs.insert(ir.as_str());
+    }
+    irs.len()
+}
+
+fn pick_preferred_pair(pairs: &HashSet<(String, String)>) -> (String, String) {
+    let mut vec: Vec<&(String, String)> = pairs.iter().collect();
+    vec.sort_by(|a, b| {
+        let a_empty = if a.1.is_empty() { 1u8 } else { 0u8 };
+        let b_empty = if b.1.is_empty() { 1u8 } else { 0u8 };
+        (a_empty, &a.0, &a.1).cmp(&(b_empty, &b.0, &b.1))
+    });
+    vec[0].clone()
+}
+
+fn json_value_to_string(v: &Value) -> String {
+    if let Some(s) = v.as_str() {
+        s.trim().to_string()
+    } else if let Some(n) = v.as_i64() {
+        n.to_string()
+    } else if let Some(f) = v.as_f64() {
+        if f.fract() == 0.0 {
+            (f as i64).to_string()
+        } else {
+            f.to_string()
+        }
+    } else {
+        String::new()
+    }
+}
+
+fn resolve_item_description(
+    item_code: &str,
+    existing_desc: Option<&str>,
+    master_desc_map: &HashMap<String, String>,
+) -> String {
+    let code_clean = item_code.trim().to_uppercase();
+    if let Some(raw) = existing_desc {
+        let desc_str = raw.trim();
+        let lower = desc_str.to_lowercase();
+        if !desc_str.is_empty()
+            && !matches!(lower.as_str(), "none" | "nan" | "null" | "")
+            && !lower.starts_with("no en")
+        {
+            return desc_str.to_string();
+        }
+    }
+    let clean_code_no_prefix = code_clean
+        .trim_start_matches(".>")
+        .trim_start_matches('.')
+        .trim()
+        .to_string();
+    let dot_prefix = format!(".>{}", clean_code_no_prefix);
+    if let Some(m) = master_desc_map
+        .get(&code_clean)
+        .or_else(|| master_desc_map.get(&clean_code_no_prefix))
+        .or_else(|| master_desc_map.get(&dot_prefix))
+    {
+        let m_str = m.trim();
+        let lower = m_str.to_lowercase();
+        if !m_str.is_empty()
+            && !matches!(lower.as_str(), "none" | "nan" | "null" | "")
+            && !lower.starts_with("no en")
+        {
+            return m_str.to_string();
+        }
+    }
+    code_clean
+}
+
+#[derive(Debug, Clone)]
+struct Df280MatchInput {
+    grn: String,
+    order_number: String,
+    order_line: String,
+    item_code: String,
+    quantity: f64,
+    explicit_ir: String,
+    explicit_wb: String,
+}
+
+/// Portación exacta de `_resolve_df280_import_refs` de `logix_react`:
+/// Resuelve la I.R. y Waybill de cada fila del Reporte 280 sin asignaciones arbitrarias:
+/// 1. En la pasada 1 solo resuelve cruces estrictamente unívocos, integrando líneas con y sin
+///    `order_line` heredado para evitar falsos unívocos parciales (ej. 26-0779 vs 26-0811).
+/// 2. En la pasada 2 desambigua candidatos restantes por intersección entre líneas hermanas del
+///    mismo GRN físico, por excedente físico recibido en `logs` y por desempate tardío `COMPLETE`.
+fn resolve_df280_import_refs(
+    rows_280: &[Df280MatchInput],
+    db_grn_map: &HashMap<String, HashSet<(String, String)>>,
+    ir_to_data: Option<&serde_json::Map<String, Value>>,
+    logs_qty_by_ir_item: &HashMap<(String, String), f64>,
+) -> (Vec<String>, Vec<String>) {
+    let mut exact_grn_line_map: HashMap<(String, String, String, String), HashSet<(String, String)>> =
+        HashMap::new();
+    let mut line_map: HashMap<(String, String, String), HashSet<(String, String, String)>> =
+        HashMap::new();
+    let mut line_grns_by_ir: HashMap<(String, String, String, String), HashSet<String>> =
+        HashMap::new();
+    let mut no_line_item_map: HashMap<(String, String), HashSet<(String, String)>> = HashMap::new();
+    let mut exact_grn_item_map: HashMap<(String, String, String), HashSet<(String, String)>> =
+        HashMap::new();
+    let mut item_map: HashMap<(String, String), HashSet<(String, String)>> = HashMap::new();
+
+    let mut local_grn_map: HashMap<String, HashSet<(String, String)>> = db_grn_map.clone();
+
+    if let Some(ir_map) = ir_to_data {
+        for (ir_k, val) in ir_map {
+            let ir_clean = ir_k.trim().to_uppercase();
+            if is_invalid_ir_token(&ir_clean) {
+                continue;
+            }
+            let wb_clean = val
+                .get("waybill")
+                .map(json_value_to_string)
+                .unwrap_or_default()
+                .trim()
+                .to_uppercase();
+
+            if let Some(header_grn) = val.get("grn").map(json_value_to_string) {
+                for g_raw in parse_grn_tokens(&header_grn) {
+                    if g_raw.len() >= 5 && g_raw.chars().all(|c| c.is_ascii_digit()) {
+                        local_grn_map
+                            .entry(g_raw)
+                            .or_default()
+                            .insert((ir_clean.clone(), wb_clean.clone()));
+                    }
+                }
+            }
+
+            if let Some(items) = val.get("items").and_then(|v| v.as_array()) {
+                for it in items {
+                    let c_ref_primary = it
+                        .get("customer_ref")
+                        .map(json_value_to_string)
+                        .unwrap_or_default();
+                    let c_ref = if !c_ref_primary.is_empty() {
+                        c_ref_primary
+                    } else {
+                        it.get("order_number")
+                            .map(json_value_to_string)
+                            .unwrap_or_default()
+                    }
+                    .trim()
+                    .to_uppercase();
+
+                    let it_c = it
+                        .get("item_code")
+                        .map(json_value_to_string)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_uppercase();
+
+                    let o_ln_raw = it
+                        .get("order_line")
+                        .or_else(|| it.get("line"))
+                        .or_else(|| it.get("Order_Line"))
+                        .map(json_value_to_string)
+                        .unwrap_or_default();
+                    let o_ln = o_ln_raw.trim().trim_start_matches('0').to_string();
+
+                    let status_val = it
+                        .get("status")
+                        .map(json_value_to_string)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_uppercase();
+
+                    let grn_str = it
+                        .get("grn")
+                        .map(json_value_to_string)
+                        .unwrap_or_default();
+                    let grns = parse_grn_tokens(&grn_str);
+
+                    for g in grns {
+                        if g.len() >= 5 && g.chars().all(|c| c.is_ascii_digit()) {
+                            local_grn_map
+                                .entry(g.clone())
+                                .or_default()
+                                .insert((ir_clean.clone(), wb_clean.clone()));
+                        }
+                        if !c_ref.is_empty() && !it_c.is_empty() {
+                            exact_grn_item_map
+                                .entry((c_ref.clone(), it_c.clone(), g.clone()))
+                                .or_default()
+                                .insert((ir_clean.clone(), wb_clean.clone()));
+                            if !o_ln.is_empty() {
+                                exact_grn_line_map
+                                    .entry((c_ref.clone(), it_c.clone(), o_ln.clone(), g.clone()))
+                                    .or_default()
+                                    .insert((ir_clean.clone(), wb_clean.clone()));
+                                line_grns_by_ir
+                                    .entry((
+                                        c_ref.clone(),
+                                        it_c.clone(),
+                                        o_ln.clone(),
+                                        ir_clean.clone(),
+                                    ))
+                                    .or_default()
+                                    .insert(g);
+                            }
+                        }
+                    }
+
+                    if !c_ref.is_empty() && !it_c.is_empty() {
+                        item_map
+                            .entry((c_ref.clone(), it_c.clone()))
+                            .or_default()
+                            .insert((ir_clean.clone(), wb_clean.clone()));
+                        if !o_ln.is_empty() {
+                            line_map
+                                .entry((c_ref.clone(), it_c.clone(), o_ln.clone()))
+                                .or_default()
+                                .insert((ir_clean.clone(), wb_clean.clone(), status_val));
+                        } else {
+                            // Registros antiguos de po_lookup sin order_line también compiten por la orden+ítem
+                            no_line_item_map
+                                .entry((c_ref.clone(), it_c.clone()))
+                                .or_default()
+                                .insert((ir_clean.clone(), wb_clean.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let n_rows = rows_280.len();
+    let mut resolved: Vec<Option<(String, String)>> = vec![None; n_rows];
+    let mut row_cands: HashMap<usize, HashSet<(String, String)>> = HashMap::new();
+    let mut row_comp_cands: HashMap<usize, HashSet<(String, String)>> = HashMap::new();
+    let mut row_keys: Vec<(String, String, String, String, f64)> = Vec::with_capacity(n_rows);
+
+    for (idx, r) in rows_280.iter().enumerate() {
+        let g = r.grn.trim().to_uppercase();
+        let o = r.order_number.trim().to_uppercase();
+        let l = r.order_line.trim().trim_start_matches('0').to_string();
+        let i = r.item_code.trim().to_uppercase();
+        let qty = r.quantity;
+        row_keys.push((g.clone(), o.clone(), l.clone(), i.clone(), qty));
+
+        let c_grn = if !g.is_empty() {
+            local_grn_map.get(&g)
+        } else {
+            None
+        };
+        let unique_grn_target: Option<(String, String)> = match c_grn {
+            Some(set) if unique_ir_count(set) == 1 => Some(pick_preferred_pair(set)),
+            _ => None,
+        };
+
+        // Si el registro 280 ya trae una I.R. explícita válida, respetarla
+        let exp_ir = r.explicit_ir.trim().to_uppercase();
+        if !exp_ir.is_empty() && !is_invalid_ir_token(&exp_ir) {
+            let exp_wb = r.explicit_wb.trim().to_uppercase();
+            let wb_final = if !exp_wb.is_empty() {
+                exp_wb
+            } else if let Some((_, ref w)) = unique_grn_target {
+                w.clone()
+            } else {
+                String::new()
+            };
+            resolved[idx] = Some((exp_ir, wb_final));
+            continue;
+        }
+
+        let mut ir_match: Option<String> = None;
+        let mut wb_match: Option<String> = None;
+
+        // Prioridad 1: Match Cuádruple Exacto (GRN + Orden + Línea + Ítem)
+        if !o.is_empty() && !i.is_empty() && !l.is_empty() && !g.is_empty() {
+            if let Some(c1) = exact_grn_line_map.get(&(o.clone(), i.clone(), l.clone(), g.clone()))
+            {
+                if unique_ir_count(c1) == 1 {
+                    let (ir, wb) = pick_preferred_pair(c1);
+                    ir_match = Some(ir);
+                    wb_match = Some(wb);
+                }
+            }
+        }
+
+        // Prioridad 2: Match Compuesto Exacto de Línea (Orden + Línea + Ítem)
+        // Se combina con entradas heredadas sin order_line para la misma (Orden + Ítem)
+        // para no declarar falso unívoco cuando solo una IR moderna trae número de línea.
+        if ir_match.is_none() && !o.is_empty() && !i.is_empty() && !l.is_empty() {
+            if let Some(c2) = line_map.get(&(o.clone(), i.clone(), l.clone())) {
+                let c_noline = no_line_item_map.get(&(o.clone(), i.clone()));
+                let mut combined_p2: HashSet<(String, String)> = c2
+                    .iter()
+                    .map(|(ir, wb, _)| (ir.clone(), wb.clone()))
+                    .collect();
+                if let Some(nl) = c_noline {
+                    for pair in nl {
+                        combined_p2.insert(pair.clone());
+                    }
+                }
+                if let Some((ref target_ir, _)) = unique_grn_target {
+                    combined_p2.retain(|(ir, _)| ir == target_ir);
+                }
+
+                if unique_ir_count(&combined_p2) == 1 {
+                    let (ir, wb) = pick_preferred_pair(&combined_p2);
+                    ir_match = Some(ir);
+                    wb_match = Some(wb);
+                } else if !combined_p2.is_empty() {
+                    row_cands.insert(idx, combined_p2);
+                    // Solo guardar desempate por COMPLETE si ninguna candidata carece de metadata
+                    // de línea y si esa IR no tiene ya registrada otra GRN distinta para esa línea.
+                    let has_noline = c_noline.map(|s| !s.is_empty()).unwrap_or(false);
+                    if !has_noline {
+                        let comp: HashSet<(String, String)> = c2
+                            .iter()
+                            .filter(|(ir, _, st)| {
+                                st == "COMPLETE"
+                                    && line_grns_by_ir
+                                        .get(&(o.clone(), i.clone(), l.clone(), ir.clone()))
+                                        .map(|grn_set| grn_set.is_empty() || grn_set.contains(&g))
+                                        .unwrap_or(true)
+                                    && unique_grn_target
+                                        .as_ref()
+                                        .map(|(t_ir, _)| ir == t_ir)
+                                        .unwrap_or(true)
+                            })
+                            .map(|(ir, wb, _)| (ir.clone(), wb.clone()))
+                            .collect();
+                        if unique_ir_count(&comp) == 1 {
+                            row_comp_cands.insert(idx, comp);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Prioridad 3: Match Compuesto de Ítem y GRN (GRN + Orden + Ítem)
+        if ir_match.is_none() && !o.is_empty() && !i.is_empty() && !g.is_empty() {
+            if let Some(c3) = exact_grn_item_map.get(&(o.clone(), i.clone(), g.clone())) {
+                if unique_ir_count(c3) == 1 {
+                    let (ir, wb) = pick_preferred_pair(c3);
+                    ir_match = Some(ir);
+                    wb_match = Some(wb);
+                }
+            }
+        }
+
+        // Prioridad 4: Match Compuesto Unívoco de Ítem (Orden + Ítem)
+        if ir_match.is_none() && !o.is_empty() && !i.is_empty() {
+            if let Some(c4) = item_map.get(&(o.clone(), i.clone())) {
+                let mut filtered_c4: HashSet<(String, String)> = c4.clone();
+                if let Some((ref target_ir, _)) = unique_grn_target {
+                    filtered_c4.retain(|(ir, _)| ir == target_ir);
+                }
+                if unique_ir_count(&filtered_c4) == 1 {
+                    let (ir, wb) = pick_preferred_pair(&filtered_c4);
+                    ir_match = Some(ir);
+                    wb_match = Some(wb);
+                } else if !filtered_c4.is_empty() && !row_cands.contains_key(&idx) {
+                    row_cands.insert(idx, filtered_c4);
+                }
+            }
+        }
+
+        // Prioridad 5: Mapeo explícito desde DB / PO GRN Master si es unívoco
+        if ir_match.is_none() {
+            if let Some((ir, wb)) = unique_grn_target {
+                ir_match = Some(ir);
+                wb_match = Some(wb);
+            }
+        }
+
+        if let Some(ir) = ir_match {
+            resolved[idx] = Some((ir, wb_match.unwrap_or_default()));
+        }
+    }
+
+    // Pasada 2: Desambiguación cruzada por GRN físico hermano y excedente en Logs
+    let mut sib_by_grn: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut assigned_qty_by_ir_item: HashMap<(String, String), f64> = HashMap::new();
+    for (idx, res_pair) in resolved.iter().enumerate() {
+        if let Some((ref ir, _)) = res_pair {
+            let (ref g, _, _, ref i, qty) = row_keys[idx];
+            if !g.is_empty() {
+                sib_by_grn.entry(g.clone()).or_default().insert(ir.clone());
+            }
+            *assigned_qty_by_ir_item
+                .entry((ir.clone(), i.clone()))
+                .or_insert(0.0) += qty;
+        }
+    }
+
+    let assign_row = |idx_row: usize,
+                      target_pair: (String, String),
+                      resolved: &mut [Option<(String, String)>],
+                      sib_by_grn: &mut HashMap<String, HashSet<String>>,
+                      assigned_qty_by_ir_item: &mut HashMap<(String, String), f64>| {
+        let (ref g_r, _, _, ref i_r, q_r) = row_keys[idx_row];
+        if !g_r.is_empty() {
+            sib_by_grn
+                .entry(g_r.clone())
+                .or_default()
+                .insert(target_pair.0.clone());
+        }
+        *assigned_qty_by_ir_item
+            .entry((target_pair.0.clone(), i_r.clone()))
+            .or_insert(0.0) += q_r;
+        resolved[idx_row] = Some(target_pair);
+    };
+
+    let mut outer_changed = true;
+    while outer_changed {
+        outer_changed = false;
+
+        // 2A: Intersección iterativa con las I.R. ya resueltas dentro del mismo GRN físico
+        let mut sib_changed = true;
+        while sib_changed {
+            sib_changed = false;
+            for idx in 0..n_rows {
+                if resolved[idx].is_some() {
+                    continue;
+                }
+                let g = &row_keys[idx].0;
+                if g.is_empty() {
+                    continue;
+                }
+                let sib_irs = match sib_by_grn.get(g) {
+                    Some(s) if !s.is_empty() => s,
+                    _ => continue,
+                };
+                let cands_len = match row_cands.get(&idx) {
+                    Some(c) if !c.is_empty() => c.len(),
+                    _ => continue,
+                };
+                let inter: HashSet<(String, String)> = row_cands[&idx]
+                    .iter()
+                    .filter(|(ir, _)| sib_irs.contains(ir))
+                    .cloned()
+                    .collect();
+                if unique_ir_count(&inter) == 1 {
+                    let chosen = pick_preferred_pair(&inter);
+                    assign_row(
+                        idx,
+                        chosen,
+                        &mut resolved,
+                        &mut sib_by_grn,
+                        &mut assigned_qty_by_ir_item,
+                    );
+                    sib_changed = true;
+                    outer_changed = true;
+                } else if !inter.is_empty() && inter.len() < cands_len {
+                    row_cands.insert(idx, inter);
+                }
+            }
+        }
+
+        // 2B: Desambiguación por excedente físico recibido en bodega (logs) sin esperar al PO
+        for idx in 0..n_rows {
+            if resolved[idx].is_some() {
+                continue;
+            }
+            let cands = match row_cands.get(&idx) {
+                Some(c) if unique_ir_count(c) > 1 => c,
+                _ => continue,
+            };
+            let i = &row_keys[idx].3;
+            let surplus_cands: HashSet<(String, String)> = cands
+                .iter()
+                .filter(|(ir, _)| {
+                    let log_q = logs_qty_by_ir_item
+                        .get(&(ir.clone(), i.clone()))
+                        .copied()
+                        .unwrap_or(0.0);
+                    let assigned_q = assigned_qty_by_ir_item
+                        .get(&(ir.clone(), i.clone()))
+                        .copied()
+                        .unwrap_or(0.0);
+                    (log_q - assigned_q) > 1e-6
+                })
+                .cloned()
+                .collect();
+            if unique_ir_count(&surplus_cands) == 1 {
+                let chosen = pick_preferred_pair(&surplus_cands);
+                assign_row(
+                    idx,
+                    chosen,
+                    &mut resolved,
+                    &mut sib_by_grn,
+                    &mut assigned_qty_by_ir_item,
+                );
+                outer_changed = true;
+                break;
+            }
+        }
+
+        if outer_changed {
+            continue;
+        }
+
+        // 2C: Desempate tardío por estado COMPLETE sin conflicto de GRN
+        for idx in 0..n_rows {
+            if resolved[idx].is_some() {
+                continue;
+            }
+            let comp_cands = match row_comp_cands.get(&idx) {
+                Some(c) if unique_ir_count(c) == 1 => c,
+                _ => continue,
+            };
+            let cand = pick_preferred_pair(comp_cands);
+            let g = &row_keys[idx].0;
+            if !g.is_empty() {
+                if let Some(sib_irs) = sib_by_grn.get(g) {
+                    if !sib_irs.is_empty() && !sib_irs.contains(&cand.0) {
+                        continue;
+                    }
+                }
+            }
+            assign_row(
+                idx,
+                cand,
+                &mut resolved,
+                &mut sib_by_grn,
+                &mut assigned_qty_by_ir_item,
+            );
+            outer_changed = true;
+            break;
+        }
+    }
+
+    let resolved_irs: Vec<String> = resolved
+        .iter()
+        .map(|opt| {
+            opt.as_ref()
+                .map(|(ir, _)| ir.clone())
+                .unwrap_or_else(|| "SIN I.R. MAESTRA".to_string())
+        })
+        .collect();
+    let resolved_wbs: Vec<String> = resolved
+        .iter()
+        .map(|opt| {
+            opt.as_ref()
+                .map(|(_, wb)| {
+                    if wb.is_empty() {
+                        "SIN WAYBILL".to_string()
+                    } else {
+                        wb.clone()
+                    }
+                })
+                .unwrap_or_else(|| "SIN WAYBILL".to_string())
+        })
+        .collect();
+
+    (resolved_irs, resolved_wbs)
 }
 
 /// Genera la vista completa de Conciliación de Inbound cruzando logs físicos con GRNs y PO Extractor
@@ -1582,7 +2223,7 @@ pub fn get_inbound_reconciliation_view(
     if is_active_view {
         if let Ok(guard) = ACTIVE_RECONCILIATION_CACHE.read() {
             if let Some((instant, ref cached_resp)) = *guard {
-                if instant.elapsed().as_secs() < 60 {
+                if instant.elapsed().as_secs() < 30 {
                     return Ok(cached_resp.clone());
                 }
             }
@@ -1732,14 +2373,8 @@ pub fn get_inbound_reconciliation_view(
         }
     }
 
-    // 4. Construir Master Maps de PO Extractor (GRN -> IR/WB, Customer Ref / Order Number -> IR/WB)
-    let mut grn_to_ir_wb: HashMap<String, (String, String)> = HashMap::new();
-    let mut item_custref_to_ir_wb: HashMap<(String, String), (String, String)> = HashMap::new();
-    let mut custref_to_ir_wb: HashMap<String, (String, String)> = HashMap::new();
-    let mut grn_item_to_custref: HashMap<(String, String), String> = HashMap::new();
-    let mut ir_item_to_custref: HashMap<(String, String), String> = HashMap::new();
-    let mut wb_item_to_custref: HashMap<(String, String), String> = HashMap::new();
-    let mut grn_to_custref: HashMap<String, String> = HashMap::new();
+    // 4. Construir Mapa Maestro DB de GRN -> Set<(IR, WB)> y mapas auxiliares de Order_Line (portado de logix_react)
+    let mut db_grn_map: HashMap<String, HashSet<(String, String)>> = HashMap::new();
     let mut ir_item_to_order_line: HashMap<(String, String), String> = HashMap::new();
     let mut wb_item_to_order_line: HashMap<(String, String), String> = HashMap::new();
 
@@ -1771,11 +2406,13 @@ pub fn get_inbound_reconciliation_view(
         }) {
             for res in iter.flatten() {
                 let (ir, grn, wb) = res;
-                if !ir.is_empty() && !grn.is_empty() {
-                    for g in grn.split(&[',', '/'][..]) {
-                        let g_clean = g.trim().to_uppercase();
-                        if !g_clean.is_empty() {
-                            grn_to_ir_wb.insert(g_clean, (ir.clone(), wb.clone()));
+                if !is_invalid_ir_token(&ir) && !grn.is_empty() {
+                    for g_clean in parse_grn_tokens(&grn) {
+                        if !is_invalid_grn_token(&g_clean) {
+                            db_grn_map
+                                .entry(g_clean)
+                                .or_default()
+                                .insert((ir.clone(), wb.clone()));
                         }
                     }
                 }
@@ -1810,17 +2447,25 @@ pub fn get_inbound_reconciliation_view(
         }) {
             for res in iter.flatten() {
                 let (ir, grn, wb) = res;
-                if !ir.is_empty() && !grn.is_empty() {
-                    for g in grn.split(&[',', '/'][..]) {
-                        let g_clean = g.trim().to_uppercase();
-                        if !g_clean.is_empty() {
-                            grn_to_ir_wb.insert(g_clean, (ir.clone(), wb.clone()));
+                if !is_invalid_ir_token(&ir) && !grn.is_empty() {
+                    for g_clean in parse_grn_tokens(&grn) {
+                        if !is_invalid_grn_token(&g_clean) {
+                            db_grn_map
+                                .entry(g_clean)
+                                .or_default()
+                                .insert((ir.clone(), wb.clone()));
                         }
                     }
                 }
             }
         }
     }
+
+    // 4.2 Extraer solo fallback de Order_Line desde PO Extractor (sin ingerir customer_ref_to_data en el cruce)
+    let ir_to_data_map = po_json
+        .as_ref()
+        .and_then(|po| po.get("ir_to_data"))
+        .and_then(|v| v.as_object());
 
     if let Some(ref po) = po_json {
         if let Some(wb_map) = po.get("wb_to_data").and_then(|v| v.as_object()) {
@@ -1841,71 +2486,22 @@ pub fn get_inbound_reconciliation_view(
                                 .unwrap_or("")
                                 .trim()
                                 .to_uppercase();
-                            let cust_ref = item
-                                .get("customer_ref")
-                                .or_else(|| item.get("order_number"))
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .trim()
-                                .to_uppercase();
-                            if !cust_ref.is_empty() {
-                                if !item_code.is_empty() {
-                                    item_custref_to_ir_wb.insert(
-                                        (item_code.clone(), cust_ref.clone()),
-                                        (ir.clone(), wb.clone()),
-                                    );
-                                    wb_item_to_custref
-                                        .insert((wb.clone(), item_code.clone()), cust_ref.clone());
-                                }
-                                custref_to_ir_wb.insert(cust_ref.clone(), (ir.clone(), wb.clone()));
-                            }
                             let order_line_val = item
                                 .get("order_line")
                                 .or_else(|| item.get("line"))
                                 .or_else(|| item.get("Order_Line"))
-                                .and_then(|v| {
-                                    if let Some(s) = v.as_str() {
-                                        let st = s.trim();
-                                        if !st.is_empty() && st != "-" {
-                                            Some(st.to_string())
-                                        } else {
-                                            None
-                                        }
-                                    } else if let Some(n) = v.as_i64() {
-                                        Some(n.to_string())
-                                    } else {
-                                        v.as_f64().map(|f| (f as i64).to_string())
-                                    }
-                                })
+                                .map(json_value_to_string)
                                 .unwrap_or_default();
-                            if !order_line_val.is_empty() && !item_code.is_empty() {
+                            if !order_line_val.is_empty()
+                                && order_line_val != "-"
+                                && !item_code.is_empty()
+                            {
                                 wb_item_to_order_line.insert(
                                     (wb.clone(), item_code.clone()),
                                     order_line_val.clone(),
                                 );
-                                ir_item_to_order_line.insert(
-                                    (ir.clone(), item_code.clone()),
-                                    order_line_val.clone(),
-                                );
-                            }
-                            if let Some(grn_val) = item.get("grn").and_then(|v| v.as_str()) {
-                                for g in grn_val.split(&[',', '/'][..]) {
-                                    let g_clean = g.trim().to_uppercase();
-                                    if !g_clean.is_empty() {
-                                        grn_to_ir_wb
-                                            .insert(g_clean.clone(), (ir.clone(), wb.clone()));
-                                        if !cust_ref.is_empty() {
-                                            grn_to_custref
-                                                .insert(g_clean.clone(), cust_ref.clone());
-                                            if !item_code.is_empty() {
-                                                grn_item_to_custref.insert(
-                                                    (g_clean, item_code.clone()),
-                                                    cust_ref.clone(),
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
+                                ir_item_to_order_line
+                                    .insert((ir.clone(), item_code), order_line_val);
                             }
                         }
                     }
@@ -1913,7 +2509,7 @@ pub fn get_inbound_reconciliation_view(
             }
         }
 
-        if let Some(ir_map) = po.get("ir_to_data").and_then(|v| v.as_object()) {
+        if let Some(ir_map) = ir_to_data_map {
             for (ir_raw, data_obj) in ir_map {
                 let ir = ir_raw.trim().to_uppercase();
                 let wb = data_obj
@@ -1931,100 +2527,28 @@ pub fn get_inbound_reconciliation_view(
                                 .unwrap_or("")
                                 .trim()
                                 .to_uppercase();
-                            let cust_ref = item
-                                .get("customer_ref")
-                                .or_else(|| item.get("order_number"))
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .trim()
-                                .to_uppercase();
-                            if !cust_ref.is_empty() {
-                                if !item_code.is_empty() {
-                                    item_custref_to_ir_wb.insert(
-                                        (item_code.clone(), cust_ref.clone()),
-                                        (ir.clone(), wb.clone()),
-                                    );
-                                    ir_item_to_custref
-                                        .insert((ir.clone(), item_code.clone()), cust_ref.clone());
-                                }
-                                custref_to_ir_wb.insert(cust_ref.clone(), (ir.clone(), wb.clone()));
-                            }
                             let order_line_val = item
                                 .get("order_line")
                                 .or_else(|| item.get("line"))
                                 .or_else(|| item.get("Order_Line"))
-                                .and_then(|v| {
-                                    if let Some(s) = v.as_str() {
-                                        let st = s.trim();
-                                        if !st.is_empty() && st != "-" {
-                                            Some(st.to_string())
-                                        } else {
-                                            None
-                                        }
-                                    } else if let Some(n) = v.as_i64() {
-                                        Some(n.to_string())
-                                    } else {
-                                        v.as_f64().map(|f| (f as i64).to_string())
-                                    }
-                                })
+                                .map(json_value_to_string)
                                 .unwrap_or_default();
-                            if !order_line_val.is_empty() && !item_code.is_empty() {
+                            if !order_line_val.is_empty()
+                                && order_line_val != "-"
+                                && !item_code.is_empty()
+                            {
                                 ir_item_to_order_line.insert(
                                     (ir.clone(), item_code.clone()),
                                     order_line_val.clone(),
                                 );
                                 if !wb.is_empty() {
-                                    wb_item_to_order_line.insert(
-                                        (wb.clone(), item_code.clone()),
-                                        order_line_val.clone(),
-                                    );
-                                }
-                            }
-                            if let Some(grn_val) = item.get("grn").and_then(|v| v.as_str()) {
-                                for g in grn_val.split(&[',', '/'][..]) {
-                                    let g_clean = g.trim().to_uppercase();
-                                    if !g_clean.is_empty() {
-                                        grn_to_ir_wb
-                                            .insert(g_clean.clone(), (ir.clone(), wb.clone()));
-                                        if !cust_ref.is_empty() {
-                                            grn_to_custref
-                                                .insert(g_clean.clone(), cust_ref.clone());
-                                            if !item_code.is_empty() {
-                                                grn_item_to_custref.insert(
-                                                    (g_clean, item_code.clone()),
-                                                    cust_ref.clone(),
-                                                );
-                                            }
-                                        }
-                                    }
+                                    wb_item_to_order_line
+                                        .insert((wb.clone(), item_code), order_line_val);
                                 }
                             }
                         }
                     }
                 }
-            }
-        }
-
-        if let Some(cr_map) = po.get("customer_ref_to_data").and_then(|v| v.as_object()) {
-            for (cr_raw, data_obj) in cr_map {
-                let cr_clean = cr_raw.trim().to_uppercase();
-                let ir = data_obj
-                    .get("import_ref")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_uppercase();
-                let wb = data_obj
-                    .get("waybill")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_uppercase();
-                if !cr_clean.is_empty() && !ir.is_empty() {
-                    custref_to_ir_wb.insert(cr_clean.clone(), (ir.clone(), wb.clone()));
-                }
-                // NOTA: Nunca insertar en grn_to_ir_wb desde customer_ref_to_data porque un customer_ref
-                // agrupa órdenes y GRNs de múltiples envíos/IRs diferentes a lo largo del tiempo.
             }
         }
     }
@@ -2035,7 +2559,6 @@ pub fn get_inbound_reconciliation_view(
         item_code: String,
         description: String,
         quantity: f64,
-        #[allow(dead_code)]
         order_number: String,
         order_line: String,
         ir_map: String,
@@ -2043,6 +2566,7 @@ pub fn get_inbound_reconciliation_view(
     }
 
     let mut df_280: Vec<Expected280Line> = Vec::new();
+    let mut match_inputs: Vec<Df280MatchInput> = Vec::new();
 
     if let Some(arr) = grn_json.as_ref().and_then(|v| v.as_array()) {
         for row in arr {
@@ -2060,13 +2584,13 @@ pub fn get_inbound_reconciliation_view(
                 .unwrap_or("")
                 .trim()
                 .to_uppercase();
-            let desc = row
+            let raw_desc = row
                 .get("Item_Description")
                 .or_else(|| row.get("description"))
                 .and_then(|v| v.as_str())
-                .unwrap_or("No en sistema 280")
-                .trim()
-                .to_string();
+                .unwrap_or("")
+                .trim();
+            let desc = resolve_item_description(&item_code, Some(raw_desc), &item_descriptions);
             let qty = row
                 .get("Quantity")
                 .or_else(|| row.get("quantity"))
@@ -2085,21 +2609,11 @@ pub fn get_inbound_reconciliation_view(
                 .or_else(|| row.get("order_line"))
                 .or_else(|| row.get("Line"))
                 .or_else(|| row.get("line"))
-                .and_then(|v| {
-                    if let Some(s) = v.as_str() {
-                        let st = s.trim();
-                        if !st.is_empty() {
-                            Some(st.to_string())
-                        } else {
-                            None
-                        }
-                    } else if let Some(n) = v.as_i64() {
-                        Some(n.to_string())
-                    } else {
-                        v.as_f64().map(|f| (f as i64).to_string())
-                    }
-                })
-                .unwrap_or_default();
+                .map(json_value_to_string)
+                .unwrap_or_default()
+                .trim()
+                .trim_start_matches('0')
+                .to_string();
             let explicit_ir = row
                 .get("Import_Reference")
                 .or_else(|| row.get("import_reference"))
@@ -2136,41 +2650,15 @@ pub fn get_inbound_reconciliation_view(
             };
 
             for grn in grn_parts {
-                // Asociación con prioridad estricta de GRN (replicando logix_react):
-                // 1. IR Explícito en 280
-                // 2. Mapa por GRN (la GRN es la ancla directa del envío/IR)
-                // 3. Solo si la GRN es desconocida ("SIN GRN" / vacía), intentar por tríada o Customer Ref
-                // 4. De lo contrario, SIN I.R. MAESTRA
-                let (ir_map, wb_map) = if !explicit_ir.is_empty() {
-                    let wb = if !explicit_wb.is_empty() {
-                        explicit_wb.clone()
-                    } else if let Some((_, w)) = grn_to_ir_wb.get(&grn) {
-                        w.clone()
-                    } else {
-                        "SIN WAYBILL".to_string()
-                    };
-                    (explicit_ir.clone(), wb)
-                } else if let Some((ir, wb)) = grn_to_ir_wb.get(&grn) {
-                    (ir.clone(), wb.clone())
-                } else if grn == "SIN GRN" || grn.is_empty() {
-                    if !order_num.is_empty()
-                        && item_custref_to_ir_wb
-                            .contains_key(&(item_code.clone(), order_num.clone()))
-                    {
-                        let (ir, wb) = item_custref_to_ir_wb
-                            .get(&(item_code.clone(), order_num.clone()))
-                            .unwrap();
-                        (ir.clone(), wb.clone())
-                    } else if !order_num.is_empty() && custref_to_ir_wb.contains_key(&order_num) {
-                        let (ir, wb) = custref_to_ir_wb.get(&order_num).unwrap();
-                        (ir.clone(), wb.clone())
-                    } else {
-                        ("SIN I.R. MAESTRA".to_string(), "SIN WAYBILL".to_string())
-                    }
-                } else {
-                    ("SIN I.R. MAESTRA".to_string(), "SIN WAYBILL".to_string())
-                };
-
+                match_inputs.push(Df280MatchInput {
+                    grn: grn.clone(),
+                    order_number: order_num.clone(),
+                    order_line: order_line.clone(),
+                    item_code: item_code.clone(),
+                    quantity: qty,
+                    explicit_ir: explicit_ir.clone(),
+                    explicit_wb: explicit_wb.clone(),
+                });
                 df_280.push(Expected280Line {
                     grn,
                     item_code: item_code.clone(),
@@ -2178,25 +2666,83 @@ pub fn get_inbound_reconciliation_view(
                     quantity: qty,
                     order_number: order_num.clone(),
                     order_line: order_line.clone(),
-                    ir_map,
-                    wb_map,
+                    ir_map: String::new(),
+                    wb_map: String::new(),
                 });
             }
         }
     }
 
-    // 5.1 PROTECCIÓN Y RECUPERACIÓN DE GRNs COMPLETAS O RECIBIDAS (replicando logix_react):
-    // Si alguna GRN no tiene I.R. maestra asignada, pero sus ítems ya están registrados
-    // físicamente en los logs de bodega, autodescubrir su I.R. activa para NUNCA
-    // desasociarla ni mostrar la cantidad recibida en cero.
-    let mut unmapped_grns: HashSet<String> = HashSet::new();
+    // 5.0 ASOCIACIÓN INTEGRAL MULTIDIMENSIONAL ESTRICTA (portación exacta de logix_react):
+    let logs_qty_by_ir_item: HashMap<(String, String), f64> = logs_grouped
+        .iter()
+        .map(|((ir, code), lg)| ((ir.clone(), code.clone()), lg.qty_received))
+        .collect();
+
+    let (resolved_irs, resolved_wbs) = resolve_df280_import_refs(
+        &match_inputs,
+        &db_grn_map,
+        ir_to_data_map,
+        &logs_qty_by_ir_item,
+    );
+
+    for (idx, line) in df_280.iter_mut().enumerate() {
+        line.ir_map = resolved_irs[idx].clone();
+        line.wb_map = resolved_wbs[idx].clone();
+    }
+
+    // 5.1 PROPAGACIÓN ESTRICTA INTER-GRN (ÚNICA Y EXCLUSIVAMENTE SI ES UNÁNIME - logix_react):
+    // Si todas las líneas resueltas del GRN apuntan a EXACTAMENTE UNA MISMA I.R. y Waybill,
+    // cualquier línea huérfana de esa misma recepción física hereda dicha I.R.
+    let mut grn_resolved_irs: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut grn_first_pair: HashMap<String, (String, String)> = HashMap::new();
+    for line in &df_280 {
+        if line.ir_map != "SIN I.R. MAESTRA"
+            && !line.ir_map.is_empty()
+            && !line.grn.is_empty()
+            && line.grn != "SIN GRN"
+        {
+            grn_resolved_irs
+                .entry(line.grn.clone())
+                .or_default()
+                .insert(line.ir_map.clone());
+            grn_first_pair
+                .entry(line.grn.clone())
+                .or_insert_with(|| (line.ir_map.clone(), line.wb_map.clone()));
+        }
+    }
+
+    let mut grn_unanimous: HashMap<String, (String, String)> = HashMap::new();
+    for (grn, irs) in grn_resolved_irs {
+        if irs.len() == 1 {
+            if let Some(pair) = grn_first_pair.get(&grn) {
+                grn_unanimous.insert(grn, pair.clone());
+            }
+        }
+    }
+
+    if !grn_unanimous.is_empty() {
+        for line in df_280.iter_mut() {
+            if let Some((prop_ir, prop_wb)) = grn_unanimous.get(&line.grn) {
+                if line.ir_map == "SIN I.R. MAESTRA" || line.ir_map.is_empty() {
+                    line.ir_map = prop_ir.clone();
+                }
+                if (line.wb_map == "SIN WAYBILL" || line.wb_map.is_empty())
+                    && !prop_wb.is_empty()
+                {
+                    line.wb_map = prop_wb.clone();
+                }
+            }
+        }
+    }
+
+    // 5.2 PROTECCIÓN Y RECUPERACIÓN DE GRNs RECIBIDAS (SOLO SI ES UNÍVOCO - logix_react):
     let mut grn_to_items_map: HashMap<String, HashSet<String>> = HashMap::new();
     for line in &df_280 {
         if (line.ir_map == "SIN I.R. MAESTRA" || line.ir_map.is_empty())
             && !line.grn.is_empty()
             && line.grn != "SIN GRN"
         {
-            unmapped_grns.insert(line.grn.clone());
             if !line.item_code.is_empty() {
                 grn_to_items_map
                     .entry(line.grn.clone())
@@ -2206,28 +2752,28 @@ pub fn get_inbound_reconciliation_view(
         }
     }
 
-    if !unmapped_grns.is_empty() && !logs_grouped.is_empty() {
+    if !grn_to_items_map.is_empty() && !logs_grouped.is_empty() {
         let mut recovered_mappings: HashMap<String, (String, String)> = HashMap::new();
 
         for (u_grn, grn_item_codes) in grn_to_items_map {
-            let mut ir_matches: HashMap<String, (HashSet<String>, String)> = HashMap::new();
+            if grn_item_codes.is_empty() {
+                continue;
+            }
+            let mut matched_irs: HashSet<String> = HashSet::new();
+            let mut matched_wb: String = String::new();
             for ((ir, code), lg) in &logs_grouped {
                 if !ir.is_empty() && ir != "SIN I.R. MAESTRA" && grn_item_codes.contains(code) {
-                    let entry = ir_matches
-                        .entry(ir.clone())
-                        .or_insert_with(|| (HashSet::new(), lg.waybill_log.clone()));
-                    entry.0.insert(code.clone());
-                    if entry.1.is_empty() && !lg.waybill_log.is_empty() {
-                        entry.1 = lg.waybill_log.clone();
+                    matched_irs.insert(ir.clone());
+                    if matched_wb.is_empty() && !lg.waybill_log.is_empty() {
+                        matched_wb = lg.waybill_log.clone();
                     }
                 }
             }
 
-            if let Some((best_ir, (items_set, wb))) =
-                ir_matches.into_iter().max_by_key(|(_, (set, _))| set.len())
-            {
-                if !items_set.is_empty() {
-                    recovered_mappings.insert(u_grn, (best_ir, wb));
+            // Estrictamente unívoco (n_unique == 1), nunca elegir arbitrariamente por mayoría
+            if matched_irs.len() == 1 {
+                if let Some(rec_ir) = matched_irs.into_iter().next() {
+                    recovered_mappings.insert(u_grn, (rec_ir, matched_wb));
                 }
             }
         }
@@ -2405,31 +2951,15 @@ pub fn get_inbound_reconciliation_view(
                 )
             };
 
-        // Si la descripción está vacía o es por defecto, buscar en logs o en inventory_items precargados
-        let mut desc_final = line.description.clone();
-        if desc_final.is_empty() || desc_final == "No en sistema 280" {
-            if let Some(lg) = logs_grouped.get(&key) {
-                if !lg.item_description.is_empty() && lg.item_description != "No en sistema 280" {
-                    desc_final = lg.item_description.clone();
-                }
-            }
-            if desc_final.is_empty() || desc_final == "No en sistema 280" {
-                let clean_code = line.item_code.trim().to_uppercase();
-                let clean_code_no_prefix = clean_code
-                    .trim_start_matches(".>")
-                    .trim_start_matches('.')
-                    .trim()
-                    .to_string();
-                let dot_prefix = format!(".>{}", clean_code_no_prefix);
-                if let Some(d) = item_descriptions
-                    .get(&clean_code)
-                    .or_else(|| item_descriptions.get(&clean_code_no_prefix))
-                    .or_else(|| item_descriptions.get(&dot_prefix))
-                {
-                    desc_final = d.clone();
-                }
-            }
-        }
+        // Garantizar descripción limpia (sin "No en sistema 280" / "No en reporte 280", igual que logix_react)
+        let log_desc_opt = logs_grouped
+            .get(&key)
+            .map(|lg| lg.item_description.as_str());
+        let desc_final = if !line.description.is_empty() && line.description != line.item_code {
+            resolve_item_description(&line.item_code, Some(&line.description), &item_descriptions)
+        } else {
+            resolve_item_description(&line.item_code, log_desc_opt, &item_descriptions)
+        };
 
         let order_line_display = if !line.order_line.is_empty() && line.order_line != "-" {
             line.order_line.clone()
@@ -2495,6 +3025,7 @@ pub fn get_inbound_reconciliation_view(
             import_reference: line.ir_map.clone(),
             waybill: wb_final,
             grn: line.grn.clone(),
+            order_number: line.order_number.clone(),
             order_line: order_line_display,
             codigo_item: line.item_code.clone(),
             descripcion: desc_final,
@@ -2516,26 +3047,11 @@ pub fn get_inbound_reconciliation_view(
     // 9. Agregar logs físicos que no están en el 280 (logs_sin_grn)
     for ((ir, code), lg) in &logs_grouped {
         if !processed_keys.contains(&(ir.clone(), code.clone())) {
-            let mut desc_final = lg.item_description.clone();
-            if desc_final.is_empty() || desc_final == "No en reporte 280" {
-                let clean_code = code.trim().to_uppercase();
-                let clean_code_no_prefix = clean_code
-                    .trim_start_matches(".>")
-                    .trim_start_matches('.')
-                    .trim()
-                    .to_string();
-                let dot_prefix = format!(".>{}", clean_code_no_prefix);
-                if let Some(d) = item_descriptions
-                    .get(&clean_code)
-                    .or_else(|| item_descriptions.get(&clean_code_no_prefix))
-                    .or_else(|| item_descriptions.get(&dot_prefix))
-                {
-                    desc_final = d.clone();
-                }
-                if desc_final.is_empty() {
-                    desc_final = "No en reporte 280".to_string();
-                }
-            }
+            let desc_final = resolve_item_description(
+                code,
+                Some(lg.item_description.as_str()),
+                &item_descriptions,
+            );
 
             let order_line_sin_grn =
                 if let Some(ol) = ir_item_to_order_line.get(&(ir.clone(), code.clone())) {
@@ -2598,6 +3114,7 @@ pub fn get_inbound_reconciliation_view(
                 import_reference: ir.clone(),
                 waybill: lg.waybill_log.clone(),
                 grn: "SIN GRN".to_string(),
+                order_number: String::new(),
                 order_line: order_line_sin_grn,
                 codigo_item: code.clone(),
                 descripcion: desc_final,
@@ -3530,5 +4047,322 @@ mod tests {
         assert_eq!(r3.cant_esperada, 4.0);
         assert_eq!(r3.cant_recibida, 4.0);
         assert_eq!(r3.diferencia, 0.0);
+    }
+
+    #[test]
+    fn test_partial_order_line_metadata_does_not_hijack_grn_23357() {
+        let rows_280 = vec![
+            Df280MatchInput {
+                grn: "23357".into(),
+                order_number: "M029258".into(),
+                order_line: "1".into(),
+                item_code: "714-0840-65".into(),
+                quantity: 25.0,
+                explicit_ir: String::new(),
+                explicit_wb: String::new(),
+            },
+            Df280MatchInput {
+                grn: "23357".into(),
+                order_number: "M029330".into(),
+                order_line: "3".into(),
+                item_code: "7876-6108-11".into(),
+                quantity: 25.0,
+                explicit_ir: String::new(),
+                explicit_wb: String::new(),
+            },
+            Df280MatchInput {
+                grn: "23357".into(),
+                order_number: "N029316".into(),
+                order_line: "14".into(),
+                item_code: "7876-6106-11".into(),
+                quantity: 20.0,
+                explicit_ir: String::new(),
+                explicit_wb: String::new(),
+            },
+            Df280MatchInput {
+                grn: "23357".into(),
+                order_number: "M029330".into(),
+                order_line: "1".into(),
+                item_code: "714-0840-65".into(),
+                quantity: 25.0,
+                explicit_ir: String::new(),
+                explicit_wb: String::new(),
+            },
+        ];
+        let po_val: Value = serde_json::json!({
+            "26-0779": {
+                "waybill": "SINC58185",
+                "items": [
+                    {"item_code": "714-0840-65", "qty": "25", "grn": "", "customer_ref": "M029258"},
+                    {"item_code": "714-0840-65", "qty": "25", "grn": "", "customer_ref": "M029330"},
+                    {"item_code": "7876-6108-11", "qty": "25", "grn": "", "customer_ref": "M029330"},
+                    {"item_code": "7876-6106-11", "qty": "20", "grn": "", "customer_ref": "N029316"}
+                ]
+            },
+            "26-0811": {
+                "waybill": "SINC58681",
+                "items": [
+                    {
+                        "item_code": "714-0840-65",
+                        "qty": "25",
+                        "grn": "",
+                        "customer_ref": "M029258",
+                        "order_line": "1",
+                        "status": "PENDING"
+                    }
+                ]
+            }
+        });
+        let db_grn_map = HashMap::new();
+        let logs_qty = HashMap::new();
+        let (irs, wbs) = resolve_df280_import_refs(
+            &rows_280,
+            &db_grn_map,
+            po_val.as_object(),
+            &logs_qty,
+        );
+        assert_eq!(irs, vec!["26-0779", "26-0779", "26-0779", "26-0779"]);
+        assert_eq!(wbs, vec!["SINC58185", "SINC58185", "SINC58185", "SINC58185"]);
+    }
+
+    #[test]
+    fn test_single_row_ambiguous_grn_resolved_by_physical_log_surplus() {
+        let rows_280 = vec![Df280MatchInput {
+            grn: "23400".into(),
+            order_number: "M029258".into(),
+            order_line: "1".into(),
+            item_code: "714-0840-65".into(),
+            quantity: 25.0,
+            explicit_ir: String::new(),
+            explicit_wb: String::new(),
+        }];
+        let po_val: Value = serde_json::json!({
+            "26-0779": {
+                "waybill": "SINC58185",
+                "items": [
+                    {"item_code": "714-0840-65", "qty": "25", "grn": "", "customer_ref": "M029258"}
+                ]
+            },
+            "26-0811": {
+                "waybill": "SINC58681",
+                "items": [
+                    {
+                        "item_code": "714-0840-65",
+                        "qty": "25",
+                        "grn": "",
+                        "customer_ref": "M029258",
+                        "order_line": "1",
+                        "status": "PENDING"
+                    }
+                ]
+            }
+        });
+        let db_grn_map = HashMap::new();
+        let mut logs_qty = HashMap::new();
+        logs_qty.insert(("26-0779".to_string(), "714-0840-65".to_string()), 25.0);
+
+        let (irs, wbs) = resolve_df280_import_refs(
+            &rows_280,
+            &db_grn_map,
+            po_val.as_object(),
+            &logs_qty,
+        );
+        assert_eq!(irs, vec!["26-0779"]);
+        assert_eq!(wbs, vec!["SINC58185"]);
+    }
+
+    #[test]
+    fn test_complete_ir_with_different_grn_does_not_steal_new_pending_grn() {
+        let rows_280 = vec![
+            Df280MatchInput {
+                grn: "23100".into(),
+                order_number: "M030001".into(),
+                order_line: "1".into(),
+                item_code: "ITEM-1".into(),
+                quantity: 10.0,
+                explicit_ir: String::new(),
+                explicit_wb: String::new(),
+            },
+            Df280MatchInput {
+                grn: "23400".into(),
+                order_number: "M030001".into(),
+                order_line: "1".into(),
+                item_code: "ITEM-1".into(),
+                quantity: 15.0,
+                explicit_ir: String::new(),
+                explicit_wb: String::new(),
+            },
+        ];
+        let po_val: Value = serde_json::json!({
+            "26-0900": {
+                "waybill": "WB900",
+                "items": [
+                    {
+                        "item_code": "ITEM-1",
+                        "qty": "10",
+                        "grn": "23100",
+                        "customer_ref": "M030001",
+                        "order_line": "1",
+                        "status": "COMPLETE"
+                    }
+                ]
+            },
+            "26-0950": {
+                "waybill": "WB950",
+                "items": [
+                    {
+                        "item_code": "ITEM-1",
+                        "qty": "15",
+                        "grn": "",
+                        "customer_ref": "M030001",
+                        "order_line": "1",
+                        "status": "PENDING"
+                    }
+                ]
+            }
+        });
+        let db_grn_map = HashMap::new();
+        let mut logs_before = HashMap::new();
+        logs_before.insert(("26-0900".to_string(), "ITEM-1".to_string()), 10.0);
+
+        let (irs_before, _) = resolve_df280_import_refs(
+            &rows_280,
+            &db_grn_map,
+            po_val.as_object(),
+            &logs_before,
+        );
+        assert_eq!(irs_before, vec!["26-0900", "SIN I.R. MAESTRA"]);
+
+        let mut logs_after = logs_before;
+        logs_after.insert(("26-0950".to_string(), "ITEM-1".to_string()), 15.0);
+        let (irs_after, wbs_after) = resolve_df280_import_refs(
+            &rows_280,
+            &db_grn_map,
+            po_val.as_object(),
+            &logs_after,
+        );
+        assert_eq!(irs_after, vec!["26-0900", "26-0950"]);
+        assert_eq!(wbs_after, vec!["WB900", "WB950"]);
+    }
+
+    #[test]
+    fn test_unique_db_grn_overrides_conflicting_po_line_fallback() {
+        let rows_280 = vec![Df280MatchInput {
+            grn: "23500".into(),
+            order_number: "M031000".into(),
+            order_line: "1".into(),
+            item_code: "ITEM-2".into(),
+            quantity: 5.0,
+            explicit_ir: String::new(),
+            explicit_wb: String::new(),
+        }];
+        let mut db_grn_map: HashMap<String, HashSet<(String, String)>> = HashMap::new();
+        db_grn_map
+            .entry("23500".to_string())
+            .or_default()
+            .insert(("26-0999".to_string(), "WB999".to_string()));
+        let po_val: Value = serde_json::json!({
+            "26-0888": {
+                "waybill": "WB888",
+                "items": [
+                    {
+                        "item_code": "ITEM-2",
+                        "qty": "5",
+                        "grn": "",
+                        "customer_ref": "M031000",
+                        "order_line": "1",
+                        "status": "PENDING"
+                    }
+                ]
+            }
+        });
+        let logs_qty = HashMap::new();
+        let (irs, wbs) = resolve_df280_import_refs(
+            &rows_280,
+            &db_grn_map,
+            po_val.as_object(),
+            &logs_qty,
+        );
+        assert_eq!(irs, vec!["26-0999"]);
+        assert_eq!(wbs, vec!["WB999"]);
+    }
+
+    #[test]
+    fn test_find_item_inbound_relocated_bin_and_xdock_deduction() {
+        let conn = setup_test_db();
+        conn.execute_batch(
+            "CREATE TABLE inventory_items (
+                item_code TEXT PRIMARY KEY,
+                description TEXT,
+                bin_location TEXT,
+                additional_bins TEXT DEFAULT '',
+                system_qty REAL DEFAULT 0.0,
+                unit_cost REAL DEFAULT 0.0,
+                weight_per_unit REAL DEFAULT 0.0,
+                sic_code TEXT DEFAULT '0',
+                abc_code TEXT DEFAULT 'C'
+            );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO inventory_items (item_code, description, bin_location, weight_per_unit, sic_code)
+             VALUES ('SKU-XD', 'VALVULA XD', 'RA01A', 1.5, 'W')",
+            [],
+        )
+        .unwrap();
+
+        // Log activo con 3 unidades y reubicación previa, más un log archivado que NO debe restar xdock
+        conn.execute(
+            "INSERT INTO inbound_logs (
+                timestamp, import_reference, waybill, item_code, item_description,
+                bin_location, relocated_bin, qty_received, qty_grn, difference,
+                username, client_id, archived_at, version_date
+            ) VALUES
+            ('2026-12-05 09:00:00', '26-1000', 'WB1', 'SKU-XD', 'VALVULA XD', 'RA01A', 'RA05B', 3.0, 5.0, -2.0, 'admin', 'c1', NULL, '2026-12-05'),
+            ('2026-11-01 09:00:00', '26-1000', 'WB1', 'SKU-XD', 'VALVULA XD', 'RA01A', 'RA99Z', 10.0, 10.0, 0.0, 'admin', 'c2', '2026-11-02', '2026-11-01')",
+            [],
+        )
+        .unwrap();
+
+        let temp_dir = std::env::temp_dir().join("logix_test_find_item_xdock");
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let po_path = temp_dir.join("po_lookup.json");
+        let grn_path = temp_dir.join("grn_master_data.json");
+        std::fs::write(
+            &po_path,
+            r#"{
+                "xdock_reservations": {
+                    "SKU-XD": {
+                        "total": 5.0,
+                        "customers": [
+                            {"name": "CLIENTE A", "qty": 2.0},
+                            {"name": "CLIENTE B", "qty": 3.0}
+                        ]
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(&grn_path, "[]").unwrap();
+
+        let res = find_item_inbound(
+            &conn,
+            "SKU-XD",
+            Some("26-1000"),
+            po_path.to_str().unwrap(),
+            grn_path.to_str().unwrap(),
+        )
+        .unwrap();
+
+        // Debe respetar última reubicación activa (RA05B) y no sugerir otro bin
+        assert_eq!(res.bin_location, "RA05B");
+        assert_eq!(res.suggested_bin, None);
+        // Solo deduce 3.0 del log activo (no 10.0 del archivado) -> 2.0 pendientes en CLIENTE B
+        assert_eq!(res.xdock_total, 5.0);
+        assert_eq!(res.xdock_pending, 2.0);
+        assert_eq!(res.xdock_customers.len(), 1);
+        assert_eq!(res.xdock_customers[0]["name"], "CLIENTE B");
+        assert_eq!(res.xdock_customers[0]["qty"], 2.0);
+        assert_eq!(res.xdock_customers[0]["original_qty"], 3.0);
     }
 }

@@ -37,7 +37,7 @@ export const confirmNative = async (message, title = "Confirmación") => {
     return window.confirm(message);
 };
 
-export const parseQuantitySmart = (val) => {
+const parseQuantitySmart = (val) => {
     if (val === null || val === undefined) return 0;
     let valStr = String(val).trim();
     if (!valStr) return 0;
@@ -148,7 +148,7 @@ export const tauriUpdateUserRoleAdmin = async (userId, role) => {
  * respetando el estándar RFC 4180 (comillas dobles, comas internas, caracteres de escape).
  * Devuelve un array de filas: Array<Array<string>> buscando la primera hoja que contenga datos reales.
  */
-export const readTableFromFile = async (file) => {
+const readTableFromFile = async (file) => {
     try {
         const buffer = await file.arrayBuffer();
         const workbook = XLSX.read(buffer, {
@@ -284,7 +284,7 @@ const buildColumnMap = (rows) => {
  * Clasificador determinista de archivos maestros Sandvik/Logix.
  * Previene cruces, colisiones y falsos positivos entre los 5 tipos de archivos.
  */
-export const classifyUploadedFile = (fileName, rawHeaders = []) => {
+const classifyUploadedFile = (fileName, rawHeaders = []) => {
     const fn = (fileName || '').toLowerCase();
     const cleanFn = fn.replace(/[^a-z0-9]/g, '');
     const cleanHeaders = (rawHeaders || []).map(h => normalizeHeaderKey(h));
@@ -889,7 +889,7 @@ export const processLocalCSVUpload = async (file, selectedGrns = [], updateOptio
 /**
  * Filtra cadenas que NO son números de GRN válidos (letras sueltas, decimales, fechas YYYYMMDD, encabezados).
  */
-export const isIgnoredGRNValue = (val) => {
+const isIgnoredGRNValue = (val) => {
     if (!val || typeof val !== 'string') return true;
     const v = val.trim();
     if (v === '' || v.length <= 1) return true;
@@ -960,37 +960,6 @@ export const tauriGetItemDetails = async (itemCode) => {
 };
 
 /**
- * Obtiene los datos de reconciliación de inventario consolidado desde Rust (IPC).
- */
-export const tauriGetReconciliationData = async (qtyTolerance = 0.05, valTolerance = 50.0) => {
-    if (isTauri()) {
-        return await invoke('get_reconciliation_data', { qtyTolerance, valTolerance });
-    }
-    return [];
-};
-
-/**
- * Obtiene los KPIs y estadísticas globales de inventario desde Rust (IPC).
- */
-export const tauriGetReconciliationStats = async () => {
-    if (isTauri()) {
-        return await invoke('get_reconciliation_stats');
-    }
-    return {
-        total_items: 0,
-        counted_items_count: 0,
-        progress_percentage: 0,
-        total_system_units: 0,
-        total_counted_units: 0,
-        total_system_value: 0,
-        total_counted_value: 0,
-        net_variance_value: 0,
-        abs_variance_value: 0,
-        accuracy_percentage: 100
-    };
-};
-
-/**
  * Obtiene el mapa maestro de relaciones GRN -> IR / Waybill desde Rust (IPC).
  */
 export const tauriGetInboundMasterMaps = async () => {
@@ -1040,27 +1009,6 @@ export const tauriGetInboundIrStatsData = async (importRef) => {
         }
     }
     return null;
-};
-
-/**
- * Obtiene cantidades esperadas masivas para ítems/IRs (Prioridad Reporte 280, Fallback PO Extractor)
- */
-export const tauriGetInboundExpectedBulk = async (items = []) => {
-    if (isTauri()) {
-        try {
-            const mappedItems = items.map(it => ({
-                item_code: it.itemCode || it.item_code || '',
-                import_ref: it.importRef || it.import_ref || ''
-            }));
-            return await invoke('get_inbound_expected_bulk', {
-                items: mappedItems
-            });
-        } catch (e) {
-            console.error("Error en get_inbound_expected_bulk desde Tauri:", e);
-            return {};
-        }
-    }
-    return {};
 };
 
 /**
@@ -1143,24 +1091,27 @@ export const getSystemPrinters = async () => {
 export const printSandvikLabelSilent = async (labelData, printerName = null) => {
     if (isTauri()) {
         try {
+            const parsedQty = Number(labelData.quantity);
+            const safeQty = Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 1;
+            const cleanPrinter = typeof printerName === 'string' && printerName.trim() ? printerName.trim() : null;
             const payload = {
-                item_code: labelData.itemCode || labelData.item_code || '',
-                description: labelData.description || '',
-                quantity: Number(labelData.quantity || 1),
+                item_code: String(labelData.itemCode || labelData.item_code || ''),
+                description: String(labelData.description || ''),
+                quantity: safeQty,
                 weight: String(labelData.weight || '0.00'),
                 packaging_date: labelData.packagingDate || labelData.packaging_date || null,
-                bin_location: labelData.binLocation || labelData.bin_location || labelData.relocatedBin || '',
-                qr_data: labelData.qrData || labelData.qr_data || labelData.itemCode || labelData.item_code || ''
+                bin_location: String(labelData.binLocation || labelData.bin_location || labelData.relocatedBin || ''),
+                qr_data: String(labelData.qrData || labelData.qr_data || labelData.itemCode || labelData.item_code || '')
             };
 
             const msg = await invoke('print_sandvik_label_silent', {
-                printerName: printerName || null,
+                printerName: cleanPrinter,
                 label: payload
             });
             return { success: true, message: msg };
         } catch (e) {
             console.error("Error en impresión silenciosa:", e);
-            return { success: false, error: e.message || String(e) };
+            return { success: false, error: e?.message || String(e) };
         }
     }
     return { success: false, error: 'La impresión silenciosa requiere la app de escritorio Tauri.' };
@@ -1172,12 +1123,13 @@ export const printSandvikLabelSilent = async (labelData, printerName = null) => 
 export const testPrintLabelNative = async (printerName = null) => {
     if (isTauri()) {
         try {
+            const cleanPrinter = typeof printerName === 'string' && printerName.trim() ? printerName.trim() : null;
             const msg = await invoke('test_print_label', {
-                printerName: printerName || null
+                printerName: cleanPrinter
             });
             return { success: true, message: msg };
         } catch (e) {
-            return { success: false, error: e.message || String(e) };
+            return { success: false, error: e?.message || String(e) };
         }
     }
     return { success: false, error: 'Requiere Tauri Desktop' };

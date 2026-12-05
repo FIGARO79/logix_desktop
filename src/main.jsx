@@ -16,13 +16,24 @@ if (typeof window !== 'undefined' && !window.crypto.randomUUID) {
 import axios from 'axios';
 import { handleLocalApiRequest } from './utils/localApiBridge';
 
+const isLocalApiUrl = (url) => {
+    if (!url || typeof url !== 'string') return false;
+    if (url.startsWith('/api/')) return true;
+    try {
+        const parsed = new URL(url, window.location.origin);
+        return parsed.origin === window.location.origin && parsed.pathname.startsWith('/api/');
+    } catch {
+        return false;
+    }
+};
+
 // Interceptor global de fetch para operar 100% en modo standalone local sin servidor backend
 const originalFetch = window.fetch;
 window.fetch = async (resource, options = {}) => {
     const url = typeof resource === 'string' ? resource : (resource instanceof Request ? resource.url : String(resource));
 
-    // Si es una ruta de API (/api/...), se resuelve 100% de forma local en SQLite / IndexedDB
-    if (url.startsWith('/api/') || url.includes('/api/')) {
+    // Solo interceptar rutas locales /api/...; dejar pasar peticiones a servidores Host remotos (ej. http://192.168.x.x:8088/api/...)
+    if (isLocalApiUrl(url)) {
         return await handleLocalApiRequest(url, options);
     }
 
@@ -31,7 +42,7 @@ window.fetch = async (resource, options = {}) => {
 
 // Interceptor global de Axios para resolver 100% de forma local
 axios.interceptors.request.use(async (config) => {
-    if (config.url && (config.url.startsWith('/api/') || config.url.includes('/api/'))) {
+    if (config.url && isLocalApiUrl(config.url)) {
         const fetchOptions = {
             method: (config.method || 'get').toUpperCase(),
             headers: config.headers,

@@ -48,7 +48,7 @@ function createTextResponse(text, status = 200, contentType = 'text/plain') {
 /**
  * Función auxiliar para descargar un archivo CSV/Excel en el navegador.
  */
-export function downloadLocalFile(filename, content, mimeType = 'text/csv;charset=utf-8;') {
+function downloadLocalFile(filename, content, mimeType = 'text/csv;charset=utf-8;') {
     const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

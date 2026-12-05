@@ -1865,7 +1865,7 @@ pub struct OccupancyDetailRow {
 fn get_occupancy_report(state: State<'_, AppState>) -> Result<Value, String> {
     let conn = state.db.get_connection().map_err(|e| e.to_string())?;
     let slotting_path = get_data_file_path("slotting_parameters.json");
-    let (mut storage, _, _, _) = slotting::load_slotting_config(
+    let (mut storage, _, zone_rules, mix_limits) = slotting::load_slotting_config(
         slotting_path
             .to_str()
             .unwrap_or("./data/slotting_parameters.json"),
@@ -1895,6 +1895,29 @@ fn get_occupancy_report(state: State<'_, AppState>) -> Result<Value, String> {
         }
     }
 
+    let limit_minuteria: i32 = mix_limits.minuteria_max_skus.parse().unwrap_or(3).max(1);
+    let limit_n2: i32 = mix_limits.nivel2_max_skus.parse().unwrap_or(6).max(1);
+    let limit_others: i32 = mix_limits.otros_niveles_max_skus.parse().unwrap_or(4).max(1);
+    let minuteria_zone_upper = zone_rules.minuteria_zone.trim().to_uppercase();
+
+    let mut available_levels_set: std::collections::BTreeSet<i32> = std::collections::BTreeSet::new();
+    let mut available_aisles_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for info in storage.values() {
+        available_levels_set.insert(info.level);
+        if let Some(ref a) = info.aisle {
+            let a_clean = a.trim();
+            if !a_clean.is_empty() && !a_clean.eq_ignore_ascii_case("N/A") {
+                available_aisles_set.insert(a_clean.to_string());
+            }
+        }
+    }
+    let available_levels: Vec<i32> = if available_levels_set.is_empty() {
+        (0..=5).collect()
+    } else {
+        available_levels_set.into_iter().collect()
+    };
+    let available_aisles: Vec<String> = available_aisles_set.into_iter().collect();
+
     let mut zones_map: HashMap<String, Value> = HashMap::new();
     let mut zones_by_items: HashMap<String, i32> = HashMap::new();
     let mut aisles_by_items: HashMap<String, i32> = HashMap::new();
@@ -1903,15 +1926,30 @@ fn get_occupancy_report(state: State<'_, AppState>) -> Result<Value, String> {
     let mut available_bins: i32 = 0;
 
     for (bin_code, info) in &storage {
-        let zone = info.zone.clone().unwrap_or_else(|| "Unknown".to_string());
-        let level = info.level.clamp(0, 8);
-        let aisle = info.aisle.clone().unwrap_or_else(|| "N/A".to_string());
+        let zone = info
+            .zone
+            .as_deref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Unknown")
+            .to_string();
+        let zone_upper = zone.to_uppercase();
+        let level = info.level;
+        let aisle = info
+            .aisle
+            .as_deref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("N/A")
+            .to_string();
 
         let current_skus = *occupancy.get(bin_code).unwrap_or(&0);
-        let limit = if zone.trim().eq_ignore_ascii_case("minuteria") {
-            3
+        let limit = if zone_upper == "MINUTERIA" || zone_upper == minuteria_zone_upper {
+            limit_minuteria
+        } else if level == 2 {
+            limit_n2
         } else {
-            4
+            limit_others
         };
         let bin_pct = std::cmp::min(
             100,
@@ -1920,7 +1958,7 @@ fn get_occupancy_report(state: State<'_, AppState>) -> Result<Value, String> {
 
         if !zones_map.contains_key(&zone) {
             let mut levels_map = serde_json::Map::new();
-            for l in 0..=8 {
+            for &l in &available_levels {
                 levels_map.insert(
                     l.to_string(),
                     serde_json::json!({
@@ -2050,6 +2088,8 @@ fn get_occupancy_report(state: State<'_, AppState>) -> Result<Value, String> {
             "avg_items_per_bin": avg_items_per_bin
         },
         "zones": zones_map,
+        "available_levels": available_levels,
+        "available_aisles": available_aisles,
         "analytics": {
             "bins_by_zone": bins_by_zone,
             "zones_by_items": top_zones_by_items,
@@ -2296,7 +2336,7 @@ fn test_print_label(printer_name: Option<String>) -> Result<String, String> {
     let test_label = printer::SandvikLabelPrintPayload {
         item_code: "TEST-ITEM-999".to_string(),
         description: "ETIQUETA DE PRUEBA LOGIX".to_string(),
-        quantity: 1,
+        quantity: 1.0,
         weight: "1.25".to_string(),
         packaging_date: Some(chrono::Local::now().format("%d/%m/%y").to_string()),
         bin_location: "TEST-BIN-01".to_string(),

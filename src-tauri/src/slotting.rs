@@ -145,6 +145,28 @@ pub fn get_suggested_bin_rust(
     let high_rotation_min_score: i32 = zone_rules.high_rotation_min_score.parse().unwrap_or(1);
     let high_rotation_max_score: i32 = zone_rules.high_rotation_max_score.parse().unwrap_or(10);
 
+    let medium_rotation_levels: Vec<i32> = zone_rules
+        .medium_rotation_levels
+        .split(',')
+        .map(|lvl| lvl.trim().parse().unwrap_or(0))
+        .filter(|&lvl| lvl > 0)
+        .collect();
+    let medium_rotation_min_score: i32 = zone_rules.medium_rotation_min_score.parse().unwrap_or(4);
+    let medium_rotation_max_score: i32 = zone_rules.medium_rotation_max_score.parse().unwrap_or(6);
+
+    let exile_levels: Vec<i32> = zone_rules
+        .exile_rack_levels
+        .split(',')
+        .map(|lvl| lvl.trim().parse().unwrap_or(0))
+        .filter(|&lvl| lvl > 0)
+        .collect();
+    let exile_sics: Vec<String> = zone_rules
+        .exile_sic_codes
+        .split(',')
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
     let default_levels: Vec<i32> = zone_rules
         .default_levels
         .split(',')
@@ -171,6 +193,14 @@ pub fn get_suggested_bin_rust(
         target_levels = Some(high_rotation_levels);
         target_score_min = Some(high_rotation_min_score);
         target_score_max = Some(high_rotation_max_score);
+        Some("Rack".to_string())
+    } else if sic_code == "Y" || sic_code == "K" {
+        target_levels = Some(medium_rotation_levels);
+        target_score_min = Some(medium_rotation_min_score);
+        target_score_max = Some(medium_rotation_max_score);
+        Some("Rack".to_string())
+    } else if exile_sics.contains(&sic_code) {
+        target_levels = Some(exile_levels);
         Some("Rack".to_string())
     } else {
         target_levels = Some(default_levels);
@@ -512,6 +542,48 @@ pub fn get_occupancy_from_db(conn: &rusqlite::Connection) -> HashMap<String, i32
     map
 }
 
+pub fn get_sic_code_by_hits(hits: i64) -> &'static str {
+    if hits > 30 {
+        "W"
+    } else if hits >= 11 {
+        "X"
+    } else if hits >= 7 {
+        "Y"
+    } else if hits >= 5 {
+        "K"
+    } else if hits >= 3 {
+        "L"
+    } else if hits >= 1 {
+        "Z"
+    } else {
+        "0"
+    }
+}
+
+pub fn resolve_effective_sic_code(
+    conn: &rusqlite::Connection,
+    item_code: &str,
+    sic_code: &str,
+) -> String {
+    let trimmed = sic_code.trim().to_uppercase();
+    if !trimmed.is_empty() && trimmed != "0" && trimmed != "N/A" {
+        return trimmed;
+    }
+
+    let since = (chrono::Local::now() - chrono::Duration::days(90))
+        .format("%Y-%m-%d")
+        .to_string();
+    let hits: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM inbound_logs WHERE UPPER(item_code) = ?1 AND timestamp >= ?2",
+            rusqlite::params![item_code.trim().to_uppercase(), since],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+
+    get_sic_code_by_hits(hits).to_string()
+}
+
 pub fn calculate_suggested_bin(
     conn: &rusqlite::Connection,
     slotting_json_path: &str,
@@ -526,6 +598,7 @@ pub fn calculate_suggested_bin(
         return None;
     }
 
+    let effective_sic = resolve_effective_sic_code(conn, item_code, sic_code);
     let occupancy = get_occupancy_from_db(conn);
     let item_details = ItemDetails {
         bin_1: bin_location.to_string(),
@@ -541,7 +614,7 @@ pub fn calculate_suggested_bin(
         &mix_limits,
         &item_details,
         &occupancy,
-        sic_code,
+        &effective_sic,
     )
 }
 
@@ -828,5 +901,81 @@ mod tests {
             "W",
         );
         assert_eq!(suggested, Some("M-01-01".to_string()));
+    }
+
+    #[test]
+    fn test_slotting_medium_rotation_and_exile_rules() {
+        let mut storage = HashMap::new();
+        storage.insert(
+            "R-MED-02".to_string(),
+            BinInfo {
+                zone: Some("Rack".to_string()),
+                aisle: Some("02".to_string()),
+                level: 2,
+                score: 5,
+                spot: Some("warm".to_string()),
+            },
+        );
+        storage.insert(
+            "R-EXI-02".to_string(),
+            BinInfo {
+                zone: Some("Rack".to_string()),
+                aisle: Some("09".to_string()),
+                level: 2,
+                score: 2,
+                spot: Some("cold".to_string()),
+            },
+        );
+
+        let turnover = HashMap::new();
+        let zone_rules = ZoneRules::default();
+        let mix_limits = MixLimits::default();
+        let occupancy = HashMap::new();
+
+        let item_medium = ItemDetails {
+            bin_1: "N/A".to_string(),
+            item_code: "MED01".to_string(),
+            item_description: "Medium Seal".to_string(),
+            weight_per_unit: "1.5".to_string(),
+        };
+        assert_eq!(
+            get_suggested_bin_rust(
+                &storage,
+                &turnover,
+                &zone_rules,
+                &mix_limits,
+                &item_medium,
+                &occupancy,
+                "Y",
+            ),
+            Some("R-MED-02".to_string())
+        );
+
+        let item_exile = ItemDetails {
+            bin_1: "N/A".to_string(),
+            item_code: "COLD01".to_string(),
+            item_description: "Slow Gasket".to_string(),
+            weight_per_unit: "1.5".to_string(),
+        };
+        assert_eq!(
+            get_suggested_bin_rust(
+                &storage,
+                &turnover,
+                &zone_rules,
+                &mix_limits,
+                &item_exile,
+                &occupancy,
+                "Z",
+            ),
+            Some("R-EXI-02".to_string())
+        );
+
+        assert_eq!(get_sic_code_by_hits(35), "W");
+        assert_eq!(get_sic_code_by_hits(15), "X");
+        assert_eq!(get_sic_code_by_hits(8), "Y");
+        assert_eq!(get_sic_code_by_hits(5), "K");
+        assert_eq!(get_sic_code_by_hits(3), "L");
+        assert_eq!(get_sic_code_by_hits(1), "Z");
+        assert_eq!(get_sic_code_by_hits(0), "0");
     }
 }

@@ -40,6 +40,9 @@ const SlottingConfig = () => {
     const [error, setError] = useState(null);
     const [success, setSuccess] = useState(null);
     const [searchTerm, setSearchSpec] = useState('');
+    const [zoneFilter, setZoneFilter] = useState('ALL');
+    const [aisleFilter, setAisleFilter] = useState('ALL');
+    const [levelFilter, setLevelFilter] = useState('ALL');
     const [showUpload, setShowUpload] = useState(false);
     const [selectedFile, setSelectedFile] = useState(null);
     const fileInputRef = useRef(null);
@@ -188,11 +191,50 @@ const SlottingConfig = () => {
         setZoneRules(prev => ({ ...prev, [key]: value }));
     };
 
+    const layoutMetadata = useMemo(() => {
+        const zoneSet = new Set(['Rack', 'Minuteria', 'Cantilever', 'Floor']);
+        const aisleSet = new Set();
+        const levelSet = new Set();
+        const layoutZoneSet = new Set();
+
+        Object.values(config.storage || {}).forEach((info) => {
+            if (!info) return;
+            const z = String(info.zone || '').trim();
+            if (z) {
+                zoneSet.add(z);
+                layoutZoneSet.add(z);
+            }
+            const a = String(info.aisle || '').trim();
+            if (a) aisleSet.add(a);
+            if (info.level !== undefined && info.level !== null && info.level !== '') {
+                levelSet.add(String(info.level).trim());
+            }
+        });
+
+        if (zoneRules.minuteria_zone) {
+            zoneSet.add(String(zoneRules.minuteria_zone).trim());
+        }
+
+        return {
+            allZones: Array.from(zoneSet).sort((a, b) => a.localeCompare(b)),
+            layoutZones: Array.from(layoutZoneSet).sort((a, b) => a.localeCompare(b)),
+            aisles: Array.from(aisleSet).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
+            levels: Array.from(levelSet).sort((a, b) => Number(a) - Number(b)),
+        };
+    }, [config.storage, zoneRules.minuteria_zone]);
+
     const filteredBins = useMemo(() => {
+        const searchLower = searchTerm.toLowerCase();
         return Object.entries(config.storage || {})
-            .filter(([code]) => code.toLowerCase().includes(searchTerm.toLowerCase()))
+            .filter(([code, info]) => {
+                if (searchLower && !code.toLowerCase().includes(searchLower)) return false;
+                if (zoneFilter !== 'ALL' && String(info?.zone || '').trim() !== zoneFilter) return false;
+                if (aisleFilter !== 'ALL' && String(info?.aisle || '').trim() !== aisleFilter) return false;
+                if (levelFilter !== 'ALL' && String(info?.level ?? '').trim() !== levelFilter) return false;
+                return true;
+            })
             .slice(0, 150);
-    }, [config.storage, searchTerm]);
+    }, [config.storage, searchTerm, zoneFilter, aisleFilter, levelFilter]);
 
     const getSpotColor = (spot) => {
         switch (spot?.toLowerCase()) {
@@ -274,15 +316,45 @@ const SlottingConfig = () => {
 
                     {activeTab === 'storage' ? (
                         <div className="bg-white rounded border border-[#d1d5db] overflow-hidden h-[calc(100vh-210px)] flex flex-col shadow-xs">
-                            <div className="bg-[#f8f9fa] px-3 py-2 border-b border-[#e5e7eb] flex flex-row justify-between items-center gap-4 text-[#1f1f1f]">
-                                <div className="flex-1 max-w-[220px]">
+                            <div className="bg-[#f8f9fa] px-3 py-2 border-b border-[#e5e7eb] flex flex-wrap justify-between items-center gap-2 text-[#1f1f1f]">
+                                <div className="flex flex-wrap items-center gap-2 flex-1">
                                     <input
                                         type="text"
                                         placeholder="Buscar BIN..."
-                                        className="h-7 w-full px-2 text-[12px] font-normal border border-[#d1d5db] rounded focus:border-[#0067c0] outline-none transition-all uppercase bg-white text-[#1f1f1f]"
+                                        className="h-7 w-40 px-2 text-[12px] font-normal border border-[#d1d5db] rounded focus:border-[#0067c0] outline-none transition-all uppercase bg-white text-[#1f1f1f]"
                                         value={searchTerm}
                                         onChange={e => setSearchSpec(e.target.value)}
                                     />
+                                    <select
+                                        value={zoneFilter}
+                                        onChange={e => setZoneFilter(e.target.value)}
+                                        className="h-7 px-2 text-[11.5px] font-normal border border-[#d1d5db] rounded bg-white text-[#1f1f1f] cursor-pointer outline-none focus:border-[#0067c0]"
+                                    >
+                                        <option value="ALL">Áreas ({layoutMetadata.layoutZones.length})</option>
+                                        {layoutMetadata.layoutZones.map(z => (
+                                            <option key={z} value={z}>{z}</option>
+                                        ))}
+                                    </select>
+                                    <select
+                                        value={aisleFilter}
+                                        onChange={e => setAisleFilter(e.target.value)}
+                                        className="h-7 px-2 text-[11.5px] font-normal border border-[#d1d5db] rounded bg-white text-[#1f1f1f] cursor-pointer outline-none focus:border-[#0067c0]"
+                                    >
+                                        <option value="ALL">Pasillos ({layoutMetadata.aisles.length})</option>
+                                        {layoutMetadata.aisles.map(a => (
+                                            <option key={a} value={a}>Pasillo {a}</option>
+                                        ))}
+                                    </select>
+                                    <select
+                                        value={levelFilter}
+                                        onChange={e => setLevelFilter(e.target.value)}
+                                        className="h-7 px-2 text-[11.5px] font-normal border border-[#d1d5db] rounded bg-white text-[#1f1f1f] cursor-pointer outline-none focus:border-[#0067c0]"
+                                    >
+                                        <option value="ALL">Niveles ({layoutMetadata.levels.length})</option>
+                                        {layoutMetadata.levels.map(l => (
+                                            <option key={l} value={l}>Nivel {l}</option>
+                                        ))}
+                                    </select>
                                 </div>
                                 <div className="whitespace-nowrap shrink-0">
                                     <span className="text-[11px] text-gray-600 font-normal">{filteredBins.length} registros</span>
@@ -308,10 +380,9 @@ const SlottingConfig = () => {
                                                     <td className="px-3 py-2 font-mono text-[12px] font-normal">{code}</td>
                                                     <td className="px-3 py-2">
                                                         <select value={info.zone} onChange={e => updateBin(code, 'zone', e.target.value)} className="bg-transparent border border-transparent hover:border-[#d1d5db] rounded text-[12px] font-normal focus:border-[#0067c0] px-1 h-6 w-full cursor-pointer text-[#1f1f1f]">
-                                                            <option value="Rack">Rack</option>
-                                                            <option value="Minuteria">Minutería</option>
-                                                            <option value="Cantilever">Cantilever</option>
-                                                            <option value="Floor">Piso / Isla</option>
+                                                            {layoutMetadata.allZones.map(z => (
+                                                                <option key={z} value={z}>{z}</option>
+                                                            ))}
                                                         </select>
                                                     </td>
                                                     <td className="px-3 py-2 text-center w-20">
@@ -421,9 +492,9 @@ const SlottingConfig = () => {
                                                         onChange={(e) => handleZoneRuleChange('minuteria_zone', e.target.value)}
                                                         className="h-6 px-2 text-[11.5px] font-normal border border-[#d1d5db] rounded text-[#1f1f1f] outline-none focus:border-[#0067c0] bg-white cursor-pointer"
                                                     >
-                                                        <option value="Minuteria">Minutería</option>
-                                                        <option value="Rack">Rack</option>
-                                                        <option value="Cantilever">Cantilever</option>
+                                                        {layoutMetadata.allZones.map(z => (
+                                                            <option key={z} value={z}>{z}</option>
+                                                        ))}
                                                     </select>
                                                 </div>
                                             </div>

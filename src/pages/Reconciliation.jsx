@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useDeferredValue, useRef } from 'react';
 import { useTabContext as useOutletContext } from '../hooks/useTabContext';
 import { useLanguage } from '../context/LanguageContext';
 import { cacheData, getCachedData } from '../utils/offlineDb';
@@ -19,6 +19,9 @@ const Reconciliation = () => {
     const [selectedOperator, setSelectedOperator] = useState('all');
     const [availableOperators, setAvailableOperators] = useState([]);
     const [filterText, setFilterText] = useState('');
+    const deferredFilterText = useDeferredValue(filterText);
+    const refetchDebounceRef = useRef(null);
+    const isMountedRef = useRef(true);
     const [sortConfig, setSortConfig] = useState({ key: 'GRN', direction: 'ascending' });
     const [isOfflineData, setIsOfflineData] = useState(false);
     const [filterOnlyDiff, setFilterOnlyDiff] = useState(false);
@@ -80,24 +83,40 @@ const Reconciliation = () => {
                 console.log("Error loading reconciliation data, using local cache.");
             }
 
+            const existingData = queryClient.getQueryData(['reconciliation']);
+            if (existingData?.data && existingData.data.length > 0) {
+                throw new Error("Fallo transitorio al refrescar conciliación; conservando datos actuales.");
+            }
+
             const cachedData = await getCachedData('last_reconciliation');
             if (cachedData) setIsOfflineData(true);
             return { data: cachedData || [] };
         },
+        retry: 1,
         refetchInterval: false,
         refetchOnWindowFocus: false,
-        staleTime: 60000
+        refetchOnMount: 'always',
+        staleTime: 0
     });
 
     useEffect(() => {
+        isMountedRef.current = true;
+        const scheduleRefetch = () => {
+            if (refetchDebounceRef.current) clearTimeout(refetchDebounceRef.current);
+            refetchDebounceRef.current = setTimeout(() => {
+                if (isMountedRef.current) {
+                    refetch();
+                }
+            }, 250);
+        };
+
         let unlistenSync = null;
-        let isMounted = true;
         import('@tauri-apps/api/event').then(eventApi => {
-            if (eventApi && typeof eventApi.listen === 'function' && isMounted) {
+            if (eventApi && typeof eventApi.listen === 'function' && isMountedRef.current) {
                 eventApi.listen('network-sync-event', (event) => {
                     const evType = event?.payload?.event_type;
                     if (!evType || evType.startsWith('INBOUND') || evType === 'WORK_FILE_UPLOAD') {
-                        refetch();
+                        scheduleRefetch();
                     }
                 }).then(fn => { unlistenSync = fn; }).catch(console.warn);
             }
@@ -108,13 +127,14 @@ const Reconciliation = () => {
             bc = new BroadcastChannel('logix_events');
             bc.onmessage = (event) => {
                 if (event.data?.type === 'INBOUND_MUTATED') {
-                    refetch();
+                    scheduleRefetch();
                 }
             };
         }
 
         return () => {
-            isMounted = false;
+            isMountedRef.current = false;
+            if (refetchDebounceRef.current) clearTimeout(refetchDebounceRef.current);
             if (bc) bc.close();
             if (typeof unlistenSync === 'function') unlistenSync();
         };
@@ -207,13 +227,20 @@ const Reconciliation = () => {
         return rawData.map(row => {
             const edit = differenceEdits[getRowKey(row)] || differenceEdits[getLegacyRowKey(row)];
 
-            if (!edit) return row;
+            // Resolver descripción limpia evitando siempre "No en reporte 280" o "No en sistema 280" (igual que logix_react)
+            const rawDesc = (row.Descripcion || '').trim();
+            const cleanDesc = (rawDesc && !rawDesc.toLowerCase().includes('no en reporte') && !rawDesc.toLowerCase().includes('no en sistema'))
+                ? rawDesc
+                : (row.Codigo_Item || '-');
+
+            if (!edit) return { ...row, Descripcion: cleanDesc };
 
             const rectQty = edit.rectified_qty !== undefined && edit.rectified_qty !== '' ? Number(edit.rectified_qty) : row.Cant_Recibida;
             const diff = rectQty - row.Cant_Esperada;
 
             return {
                 ...row,
+                Descripcion: cleanDesc,
                 Cant_Recibida: rectQty,
                 Diferencia: diff,
                 Motivo_Diferencia: edit.difference_reason || '',
@@ -275,8 +302,9 @@ const Reconciliation = () => {
     }, [filteredBySelectors, sortConfig]);
 
     const searchedData = useMemo(() => {
-        if (!filterText) return sortedData;
-        const searchStr = filterText.toLowerCase();
+        if (!deferredFilterText) return sortedData;
+        const searchStr = deferredFilterText.toLowerCase().trim();
+        if (!searchStr) return sortedData;
         return sortedData.filter(item => {
             return Object.entries(item).some(([key, val]) => {
                 if (val === null || val === undefined) return false;
@@ -287,7 +315,7 @@ const Reconciliation = () => {
                 return String(val).toLowerCase().includes(searchStr);
             });
         });
-    }, [sortedData, filterText]);
+    }, [sortedData, deferredFilterText]);
 
     const diffStats = useMemo(() => {
         let withDiff = 0;
@@ -319,7 +347,7 @@ const Reconciliation = () => {
     // Resetear a página 1 cuando se alteran los filtros o búsqueda
     useEffect(() => {
         setCurrentPage(1);
-    }, [selectedIR, selectedGRN, selectedOperator, filterText, filterOnlyDiff, filterNoDiff, sortConfig]);
+    }, [selectedIR, selectedGRN, selectedOperator, deferredFilterText, filterOnlyDiff, filterNoDiff, sortConfig]);
 
     const totalPages = Math.max(1, rowsPerPage === 'all' ? 1 : Math.ceil(finalDisplayData.length / Number(rowsPerPage)));
 
@@ -394,6 +422,7 @@ const Reconciliation = () => {
             'Diferencia': row.Diferencia ?? 0,
             'Motivo Discrepancia': row.Motivo_Diferencia || '',
             'Observación Operador': row.Observacion_Operador || '',
+            'Operador': row.Operador || row.Usuario || row.username || '',
             'Fecha': row.Timestamp ? formatDateShort(row.Timestamp) : ''
         }));
 

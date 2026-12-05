@@ -37,11 +37,21 @@ export const saveNetworkConfig = (config) => {
     }
 };
 
+export const normalizeHostUrl = (hostUrl) => {
+    const trimmed = String(hostUrl || '').trim().replace(/\/+$/, '');
+    if (!trimmed) return '';
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    return `http://${trimmed}`;
+};
+
 /**
  * Prueba la conectividad con el servidor Host
  */
 export const testHostConnection = async (hostUrl) => {
-    const cleanUrl = (hostUrl || '').replace(/\/+$/, '');
+    const cleanUrl = normalizeHostUrl(hostUrl);
+    if (!cleanUrl) {
+        return { success: false, error: 'Ingrese una dirección IP o URL válida.' };
+    }
     try {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 4000);
@@ -55,7 +65,7 @@ export const testHostConnection = async (hostUrl) => {
 
         if (res.ok) {
             const data = await res.json();
-            return { success: true, data };
+            return { success: true, data, normalizedUrl: cleanUrl };
         } else {
             return { success: false, error: 'El servidor respondió con código ' + res.status };
         }
@@ -68,7 +78,7 @@ export const testHostConnection = async (hostUrl) => {
  * Obtiene las conciliaciones desde el Host
  */
 export const fetchReconciliationFromHost = async (hostUrl) => {
-    const cleanUrl = (hostUrl || '').replace(/\/+$/, '');
+    const cleanUrl = normalizeHostUrl(hostUrl);
     const res = await fetch(cleanUrl + '/api/reconciliation');
     if (!res.ok) throw new Error('Error ' + res.status + ' al consultar conciliación del host');
     return await res.json();
@@ -78,7 +88,7 @@ export const fetchReconciliationFromHost = async (hostUrl) => {
  * Obtiene la lista de operadores activos desde el Host
  */
 export const fetchOperatorsFromHost = async (hostUrl) => {
-    const cleanUrl = (hostUrl || '').replace(/\/+$/, '');
+    const cleanUrl = normalizeHostUrl(hostUrl);
     const res = await fetch(cleanUrl + '/api/operators');
     if (!res.ok) throw new Error('Error ' + res.status + ' al consultar operadores del host');
     const data = await res.json();
@@ -89,7 +99,7 @@ export const fetchOperatorsFromHost = async (hostUrl) => {
  * Envía conteos de un operario al Host de manera atómica
  */
 export const submitCountsToHost = async (hostUrl, counts) => {
-    const cleanUrl = (hostUrl || '').replace(/\/+$/, '');
+    const cleanUrl = normalizeHostUrl(hostUrl);
     const res = await fetch(cleanUrl + '/api/counts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

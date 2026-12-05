@@ -1268,8 +1268,10 @@ const Inbound = () => {
             };
             const res = await printSandvikLabelSilent(payload, cfg.default_label_printer);
             if (res.success) {
+                toast.success(`Etiqueta enviada a: ${cfg.default_label_printer || 'Predeterminada'}`);
                 return;
             }
+            toast.warn(`Fallo en impresión silenciosa (${res.error}), abriendo diálogo...`);
         }
         triggerReactPrint();
     };

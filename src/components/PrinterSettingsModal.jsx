@@ -72,9 +72,9 @@ const PrinterSettingsModal = ({ isOpen, onClose }) => {
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-[1px] p-4">
             {/* Ventana Estilo Windows 11 Limpio */}
-            <div className="bg-[#f3f3f3] border border-[#d1d5db] shadow-xl rounded-lg w-full max-w-md overflow-hidden flex flex-col text-[#1f1f1f] font-['Segoe_UI',Tahoma,sans-serif]">
+            <div className="bg-[#f3f3f3] border border-[#d1d5db] shadow-xl rounded-lg w-full max-w-lg max-h-[90vh] overflow-hidden flex flex-col text-[#1f1f1f] font-['Segoe_UI',Tahoma,sans-serif]">
                 {/* Modern Window Title Bar */}
-                <div className="h-9 px-3 bg-[#fbfbfb] border-b border-[#e5e5e5] flex items-center justify-between select-none">
+                <div className="h-9 px-3 bg-[#fbfbfb] border-b border-[#e5e5e5] flex items-center justify-between select-none shrink-0">
                     <span className="text-[12px] font-normal text-[#1f1f1f]">
                         Configuración de impresión silenciosa
                     </span>
@@ -89,7 +89,7 @@ const PrinterSettingsModal = ({ isOpen, onClose }) => {
                 </div>
 
                 {/* Dialog Content Area */}
-                <div className="p-3.5 space-y-3 text-[12px]">
+                <div className="p-3.5 space-y-3 text-[12px] overflow-y-auto">
                     {/* Tarjeta 1: Impresora de etiquetas */}
                     <div className="bg-white rounded border border-[#e5e5e5] p-3 space-y-2.5">
                         <div className="flex justify-between items-center">
@@ -111,11 +111,13 @@ const PrinterSettingsModal = ({ isOpen, onClose }) => {
                                 value={selectedPrinter}
                                 onChange={(e) => setSelectedPrinter(e.target.value)}
                                 disabled={loadingPrinters}
-                                className="w-full h-7 px-2 text-[12px] bg-white border border-[#d1d5db] rounded outline-none focus:border-[#0067c0] text-[#1f1f1f] font-normal"
+                                className="w-full min-h-[34px] h-auto py-1.5 pl-2.5 pr-7 text-[12.5px] leading-snug bg-white border border-[#d1d5db] rounded outline-none focus:border-[#0067c0] text-[#1f1f1f] font-normal cursor-pointer disabled:cursor-not-allowed box-border"
                             >
-                                <option value="">-- Usar impresora predeterminada de Windows --</option>
+                                <option value="" className="py-1.5 text-[12.5px] text-[#1f1f1f] bg-white">
+                                    -- Usar impresora predeterminada de Windows --
+                                </option>
                                 {printers.map((p) => (
-                                    <option key={p.name} value={p.name}>
+                                    <option key={p.name} value={p.name} className="py-1.5 text-[12.5px] text-[#1f1f1f] bg-white">
                                         {p.name} {p.is_default ? '(Predeterminada del sistema)' : ''}
                                     </option>
                                 ))}
@@ -204,7 +206,7 @@ const PrinterSettingsModal = ({ isOpen, onClose }) => {
                 </div>
 
                 {/* Dialog Footer */}
-                <div className="h-11 bg-[#f3f3f3] border-t border-[#e5e5e5] px-3.5 flex items-center justify-end gap-2">
+                <div className="h-11 bg-[#f3f3f3] border-t border-[#e5e5e5] px-3.5 flex items-center justify-end gap-2 shrink-0">
                     <button
                         type="button"
                         onClick={onClose}

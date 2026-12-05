@@ -12,6 +12,7 @@ const OccupancyDashboard = () => {
     const [selectedCell, setSelectedCell] = useState(null); // { zone, level }
     const [cellDetails, setCellDetails] = useState([]);
     const [loadingDetails, setLoadingDetails] = useState(false);
+    const [aisleFilter, setAisleFilter] = useState('ALL');
 
     useEffect(() => {
         if (setTitle) setTitle(t('occupancy.title', 'Ocupación de Bodega'));
@@ -33,6 +34,7 @@ const OccupancyDashboard = () => {
 
     const handleCellClick = async (zone, level) => {
         setSelectedCell({ zone, level });
+        setAisleFilter('ALL');
         setLoadingDetails(true);
         try {
             const params = { zone };
@@ -74,8 +76,20 @@ const OccupancyDashboard = () => {
         </div>
     );
 
-    const allLevels = [0, 1, 2, 3, 4, 5, 6, 7, 8];
     const zones = Object.keys(data.zones || {}).sort();
+    const allLevels = Array.isArray(data.available_levels) && data.available_levels.length > 0
+        ? [...data.available_levels].sort((a, b) => Number(a) - Number(b))
+        : Array.from(
+            zones.reduce((set, z) => {
+                Object.keys(data.zones[z]?.levels || {}).forEach(lvl => set.add(Number(lvl)));
+                return set;
+            }, new Set())
+        ).sort((a, b) => a - b);
+    const availableAisles = Array.isArray(data.available_aisles) ? data.available_aisles : [];
+    const detailAisles = Array.from(new Set(cellDetails.map(b => b.aisle || 'Sin Pasillo'))).sort((a, b) => String(a).localeCompare(String(b)));
+    const filteredCellDetails = aisleFilter === 'ALL'
+        ? cellDetails
+        : cellDetails.filter(b => (b.aisle || 'Sin Pasillo') === aisleFilter);
 
     return (
         <div className="max-w-[1920px] mx-auto px-4 py-3 font-['Segoe_UI',Tahoma,sans-serif] bg-[#f3f3f3] min-h-screen text-[#1f1f1f] text-[12px]">
@@ -117,6 +131,13 @@ const OccupancyDashboard = () => {
                     <h3 className="text-[12px] font-normal text-[#1f1f1f] m-0">
                         {t('occupancy.matrix_title', 'Matriz de Saturación de Bins (Nivel vs Zona)')}
                     </h3>
+                    <div className="flex items-center gap-3 text-[11px] text-[#5c5c5c] font-normal">
+                        <span>{zones.length} Áreas</span>
+                        <span>•</span>
+                        <span>{availableAisles.length} Pasillos</span>
+                        <span>•</span>
+                        <span>{allLevels.length} Niveles</span>
+                    </div>
                 </div>
                 <div className="overflow-x-auto text-[#1f1f1f]">
                     <table className="w-full border-collapse">
@@ -225,15 +246,29 @@ const OccupancyDashboard = () => {
                                 Mapa de Ubicaciones: {t('occupancy.zone', 'Zona')} {selectedCell.zone} {selectedCell.level !== null ? `— ${t('occupancy.level', 'Nivel')} ${selectedCell.level}` : '— Todos los Niveles'}
                             </h3>
                             <p className="text-[11px] text-[#5c5c5c] font-normal mt-0.5 mb-0">
-                                {loadingDetails ? 'Cargando infraestructura...' : `${cellDetails.length} Ubicaciones encontradas`}
+                                {loadingDetails ? 'Cargando infraestructura...' : `${filteredCellDetails.length} Ubicaciones encontradas`}
                             </p>
                         </div>
-                        <button
-                            onClick={() => { setSelectedCell(null); setCellDetails([]); }}
-                            className="text-[#8c8c8c] hover:text-[#1f1f1f] transition-colors p-1 cursor-pointer"
-                        >
-                            ✕
-                        </button>
+                        <div className="flex items-center gap-2">
+                            {detailAisles.length > 1 && (
+                                <select
+                                    value={aisleFilter}
+                                    onChange={(e) => setAisleFilter(e.target.value)}
+                                    className="h-7 px-2 text-[11.5px] bg-white border border-[#d1d5db] rounded text-[#1f1f1f] font-normal cursor-pointer outline-none focus:border-[#0067c0]"
+                                >
+                                    <option value="ALL">Todos los pasillos ({detailAisles.length})</option>
+                                    {detailAisles.map(a => (
+                                        <option key={a} value={a}>Pasillo {a}</option>
+                                    ))}
+                                </select>
+                            )}
+                            <button
+                                onClick={() => { setSelectedCell(null); setCellDetails([]); }}
+                                className="text-[#8c8c8c] hover:text-[#1f1f1f] transition-colors p-1 cursor-pointer"
+                            >
+                                ✕
+                            </button>
+                        </div>
                     </div>
 
                     <div className="p-4">
@@ -248,7 +283,7 @@ const OccupancyDashboard = () => {
                         ) : (
                             <div className="space-y-4 text-[#1f1f1f]">
                                 {Object.entries(
-                                    cellDetails.reduce((acc, bin) => {
+                                    filteredCellDetails.reduce((acc, bin) => {
                                         const aisle = bin.aisle || 'Sin Pasillo';
                                         if (!acc[aisle]) acc[aisle] = [];
                                         acc[aisle].push(bin);
