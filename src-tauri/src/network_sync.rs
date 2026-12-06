@@ -162,7 +162,9 @@ pub fn ensure_desktop_shortcut() -> Result<bool, String> {
                     if out.status.success() {
                         let stdout = String::from_utf8_lossy(&out.stdout);
                         if stdout.contains("CREATED") {
-                            eprintln!("[network_sync] Acceso directo creado en Escritorio del usuario.");
+                            eprintln!(
+                                "[network_sync] Acceso directo creado en Escritorio del usuario."
+                            );
                             return Ok(true);
                         }
                         return Ok(false); // Ya existe
@@ -320,14 +322,21 @@ impl NetworkSyncWatcher {
                         let p = entry.path();
                         if p.is_dir() {
                             let d_name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                            if d_name.len() == 10 && d_name.chars().nth(4) == Some('-') && d_name.chars().nth(7) == Some('-') {
+                            if d_name.len() == 10
+                                && d_name.chars().nth(4) == Some('-')
+                                && d_name.chars().nth(7) == Some('-')
+                            {
                                 day_dirs.push(p);
                             }
                         }
                     }
                 }
                 day_dirs.sort();
-                let start_idx = if day_dirs.len() > 60 { day_dirs.len() - 60 } else { 0 };
+                let start_idx = if day_dirs.len() > 60 {
+                    day_dirs.len() - 60
+                } else {
+                    0
+                };
                 let target_dirs = &day_dirs[start_idx..];
 
                 for day_dir in target_dirs {
@@ -389,7 +398,8 @@ impl NetworkSyncWatcher {
                                             if let Ok(guard) = app_handle_ref.lock() {
                                                 if let Some(ref handle) = *guard {
                                                     use tauri::Manager;
-                                                    let _ = handle.emit_all("network-sync-event", &event);
+                                                    let _ = handle
+                                                        .emit_all("network-sync-event", &event);
                                                 }
                                             }
                                         }
@@ -525,32 +535,69 @@ fn process_incoming_event(
                                 let now_fmt = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
                                 for ord in orders {
-                                    let s_id = ord.get("shipment_id").and_then(|v| v.as_str()).unwrap_or("");
-                                    let o_num = ord.get("order_number").and_then(|v| v.as_str()).unwrap_or("");
-                                    let d_num = ord.get("despatch_number").and_then(|v| v.as_str()).unwrap_or("00");
-                                    let c_code = ord.get("customer_code").and_then(|v| v.as_str()).unwrap_or("");
-                                    let c_name = ord.get("customer_name").and_then(|v| v.as_str()).unwrap_or("");
-                                    let carrier = ord.get("carrier").and_then(|v| v.as_str()).unwrap_or("N/A");
-                                    let line = ord.get("order_line").and_then(|v| v.as_str()).unwrap_or("1");
-                                    let code = ord.get("item_code").and_then(|v| v.as_str()).unwrap_or("");
-                                    let desc = ord.get("item_description")
+                                    let s_id = ord
+                                        .get("shipment_id")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("");
+                                    let o_num = ord
+                                        .get("order_number")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("");
+                                    let d_num = ord
+                                        .get("despatch_number")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("00");
+                                    let c_code = ord
+                                        .get("customer_code")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("");
+                                    let c_name = ord
+                                        .get("customer_name")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("");
+                                    let carrier = ord
+                                        .get("carrier")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("N/A");
+                                    let line = ord
+                                        .get("order_line")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("1");
+                                    let code =
+                                        ord.get("item_code").and_then(|v| v.as_str()).unwrap_or("");
+                                    let desc = ord
+                                        .get("item_description")
                                         .or_else(|| ord.get("description"))
                                         .and_then(|v| v.as_str())
                                         .unwrap_or("");
-                                    let qty = ord.get("requested_qty")
+                                    let qty = ord
+                                        .get("requested_qty")
                                         .or_else(|| ord.get("qty_req"))
                                         .and_then(|v| v.as_f64())
                                         .unwrap_or(0.0);
-                                    let picked_qty = ord.get("picked_qty").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                                    let p_date = ord.get("print_date").and_then(|v| v.as_str()).unwrap_or("");
-                                    let tz = ord.get("time_zone_hours").and_then(|v| v.as_str()).unwrap_or("-05:00");
-                                    let status = ord.get("status").and_then(|v| v.as_str()).unwrap_or("PP");
-                                    let ts = ord.get("timestamp").and_then(|v| v.as_str()).unwrap_or(&now_fmt);
+                                    let picked_qty = ord
+                                        .get("picked_qty")
+                                        .and_then(|v| v.as_f64())
+                                        .unwrap_or(0.0);
+                                    let p_date = ord
+                                        .get("print_date")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("");
+                                    let tz = ord
+                                        .get("time_zone_hours")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("-05:00");
+                                    let status =
+                                        ord.get("status").and_then(|v| v.as_str()).unwrap_or("PP");
+                                    let ts = ord
+                                        .get("timestamp")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or(&now_fmt);
 
                                     if !o_num.is_empty() && !code.is_empty() {
                                         let _ = stmt.execute(params![
-                                            s_id, o_num, d_num, c_code, c_name, carrier, line, code, desc,
-                                            qty, picked_qty, p_date, tz, status, ts
+                                            s_id, o_num, d_num, c_code, c_name, carrier, line,
+                                            code, desc, qty, picked_qty, p_date, tz, status, ts
                                         ]);
                                     }
                                 }
@@ -565,12 +612,14 @@ fn process_incoming_event(
                         }
                         "280" => {
                             // Entradas GRN (grn_master_data.json)
-                            let grn_local_path = crate::db::get_app_data_dir().join("grn_master_data.json");
+                            let grn_local_path =
+                                crate::db::get_app_data_dir().join("grn_master_data.json");
                             if let Some(parent) = grn_local_path.parent() {
                                 let _ = fs::create_dir_all(parent);
                             }
-                            fs::write(&grn_local_path, &raw_json)
-                                .map_err(|e| format!("Error guardando grn_master_data.json: {}", e))?;
+                            fs::write(&grn_local_path, &raw_json).map_err(|e| {
+                                format!("Error guardando grn_master_data.json: {}", e)
+                            })?;
                             let now_ts = chrono::Utc::now().timestamp();
                             let _ = conn.execute(
                                 "INSERT INTO sync_metadata (key, timestamp) VALUES ('grn_pending', ?1)
@@ -580,12 +629,14 @@ fn process_incoming_event(
                         }
                         "0006" => {
                             // Reservas Xdock (xdock_reservations.json)
-                            let xdock_local_path = crate::db::get_app_data_dir().join("xdock_reservations.json");
+                            let xdock_local_path =
+                                crate::db::get_app_data_dir().join("xdock_reservations.json");
                             if let Some(parent) = xdock_local_path.parent() {
                                 let _ = fs::create_dir_all(parent);
                             }
-                            fs::write(&xdock_local_path, &raw_json)
-                                .map_err(|e| format!("Error guardando xdock_reservations.json: {}", e))?;
+                            fs::write(&xdock_local_path, &raw_json).map_err(|e| {
+                                format!("Error guardando xdock_reservations.json: {}", e)
+                            })?;
                             let now_ts = chrono::Utc::now().timestamp();
                             let _ = conn.execute(
                                 "INSERT INTO sync_metadata (key, timestamp) VALUES ('xdock_reservations', ?1)
@@ -595,7 +646,8 @@ fn process_incoming_event(
                         }
                         "po_extractor" => {
                             // PO Extractor (po_lookup.json)
-                            let po_local_path = crate::db::get_app_data_dir().join("po_lookup.json");
+                            let po_local_path =
+                                crate::db::get_app_data_dir().join("po_lookup.json");
                             if let Some(parent) = po_local_path.parent() {
                                 let _ = fs::create_dir_all(parent);
                             }
@@ -814,12 +866,15 @@ fn process_incoming_event(
 
             if let Some(logs) = event.payload.get("logs").and_then(|v| v.as_array()) {
                 logs_vec = logs.clone();
-            } else if let Some(file_name) = event.payload.get("data_file").and_then(|v| v.as_str()) {
+            } else if let Some(file_name) = event.payload.get("data_file").and_then(|v| v.as_str())
+            {
                 if let Some(ref cargas_str) = env.cargas_dir {
                     let file_path = PathBuf::from(cargas_str).join(file_name);
                     if file_path.exists() {
                         if let Ok(raw_json) = fs::read_to_string(&file_path) {
-                            if let Ok(serde_json::Value::Array(arr)) = serde_json::from_str(&raw_json) {
+                            if let Ok(serde_json::Value::Array(arr)) =
+                                serde_json::from_str(&raw_json)
+                            {
                                 logs_vec = arr;
                             }
                         }
@@ -835,11 +890,35 @@ fn process_incoming_event(
 
         // 11. Replicación en Red de Registro de Usuario
         "USER_REGISTER" => {
-            let username = event.payload.get("username").and_then(|v| v.as_str()).unwrap_or("").trim();
-            let password_hash = event.payload.get("password_hash").and_then(|v| v.as_str()).unwrap_or("").trim();
-            let role = event.payload.get("role").and_then(|v| v.as_str()).unwrap_or("operator").trim();
-            let permissions = event.payload.get("permissions").and_then(|v| v.as_str()).unwrap_or("").trim();
-            let is_approved = event.payload.get("is_approved").and_then(|v| v.as_i64()).unwrap_or(0);
+            let username = event
+                .payload
+                .get("username")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let password_hash = event
+                .payload
+                .get("password_hash")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let role = event
+                .payload
+                .get("role")
+                .and_then(|v| v.as_str())
+                .unwrap_or("operator")
+                .trim();
+            let permissions = event
+                .payload
+                .get("permissions")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let is_approved = event
+                .payload
+                .get("is_approved")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
 
             if !username.is_empty() && !password_hash.is_empty() {
                 let _ = conn.execute(
@@ -854,7 +933,12 @@ fn process_incoming_event(
 
         // 12. Replicación en Red de Aprobación de Usuario
         "USER_APPROVE" => {
-            let username = event.payload.get("username").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let username = event
+                .payload
+                .get("username")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if !username.is_empty() {
                 let _ = conn.execute(
                     "UPDATE users SET is_approved = 1 WHERE username = ?1",
@@ -865,8 +949,18 @@ fn process_incoming_event(
 
         // 13. Replicación en Red de Permisos de Usuario
         "USER_PERMISSIONS_UPDATE" => {
-            let username = event.payload.get("username").and_then(|v| v.as_str()).unwrap_or("").trim();
-            let permissions = event.payload.get("permissions").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let username = event
+                .payload
+                .get("username")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let permissions = event
+                .payload
+                .get("permissions")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if !username.is_empty() {
                 let _ = conn.execute(
                     "UPDATE users SET permissions = ?1 WHERE username = ?2",
@@ -877,8 +971,18 @@ fn process_incoming_event(
 
         // 13b. Replicación en Red de Rol de Usuario (Administrador / Operador)
         "USER_ROLE_UPDATE" => {
-            let username = event.payload.get("username").and_then(|v| v.as_str()).unwrap_or("").trim();
-            let role = event.payload.get("role").and_then(|v| v.as_str()).unwrap_or("operator").trim();
+            let username = event
+                .payload
+                .get("username")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let role = event
+                .payload
+                .get("role")
+                .and_then(|v| v.as_str())
+                .unwrap_or("operator")
+                .trim();
             if !username.is_empty() {
                 let _ = conn.execute(
                     "UPDATE users SET role = ?1 WHERE username = ?2",
@@ -889,19 +993,31 @@ fn process_incoming_event(
 
         // 14. Replicación en Red de Eliminación de Usuario
         "USER_DELETE" => {
-            let username = event.payload.get("username").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let username = event
+                .payload
+                .get("username")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if !username.is_empty() {
-                let _ = conn.execute(
-                    "DELETE FROM users WHERE username = ?1",
-                    params![username],
-                );
+                let _ = conn.execute("DELETE FROM users WHERE username = ?1", params![username]);
             }
         }
 
         // 15. Replicación en Red de Restablecimiento de Contraseña
         "USER_PASSWORD_RESET" => {
-            let username = event.payload.get("username").and_then(|v| v.as_str()).unwrap_or("").trim();
-            let password_hash = event.payload.get("password_hash").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let username = event
+                .payload
+                .get("username")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let password_hash = event
+                .payload
+                .get("password_hash")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if !username.is_empty() && !password_hash.is_empty() {
                 let _ = conn.execute(
                     "UPDATE users SET password_hash = ?1 WHERE username = ?2",
@@ -927,10 +1043,7 @@ fn apply_inbound_log_json(
     item: &serde_json::Value,
     fallback_ts: &str,
 ) -> Result<(), String> {
-    let client_id = item
-        .get("client_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let client_id = item.get("client_id").and_then(|v| v.as_str()).unwrap_or("");
     if client_id.is_empty() {
         return Ok(());
     }
@@ -1260,7 +1373,11 @@ mod tests {
         process_incoming_event(&conn, &event, &env).unwrap();
 
         let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM inbound_logs WHERE client_id = 'DEL-UUID-001'", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM inbound_logs WHERE client_id = 'DEL-UUID-001'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(count, 0);
     }

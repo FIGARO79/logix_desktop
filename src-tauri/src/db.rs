@@ -108,12 +108,7 @@ impl Database {
         )?;
 
         // Migración automática de columnas para usuarios
-        Self::add_column_if_not_exists(
-            &conn,
-            "users",
-            "permissions",
-            "TEXT DEFAULT ''",
-        )?;
+        Self::add_column_if_not_exists(&conn, "users", "permissions", "TEXT DEFAULT ''")?;
         Self::add_column_if_not_exists(&conn, "users", "assigned_zones", "TEXT DEFAULT ''")?;
         Self::add_column_if_not_exists(&conn, "users", "is_approved", "INTEGER DEFAULT 0")?;
         Self::add_column_if_not_exists(

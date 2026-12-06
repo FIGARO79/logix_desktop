@@ -99,7 +99,8 @@ fn login(
         .map_err(|_| "Usuario o contraseña incorrectos".to_string())?;
 
     // Bloquear acceso a cuentas no aprobadas por el administrador (excepto admin global)
-    let is_admin_account = user.username.eq_ignore_ascii_case("admin") || user.role.eq_ignore_ascii_case("admin");
+    let is_admin_account =
+        user.username.eq_ignore_ascii_case("admin") || user.role.eq_ignore_ascii_case("admin");
     if !is_admin_account && !user.is_approved {
         return Err("Tu cuenta está pendiente de aprobación por el administrador.".to_string());
     }
@@ -175,7 +176,11 @@ fn get_all_users_admin(state: State<'_, AppState>) -> Result<Vec<UserAdminView>,
 fn delete_user_admin(state: State<'_, AppState>, user_id: i64) -> Result<String, String> {
     let conn = state.db.get_connection().map_err(|e| e.to_string())?;
     let username: String = conn
-        .query_row("SELECT username FROM users WHERE id = ?1", params![user_id], |r| r.get(0))
+        .query_row(
+            "SELECT username FROM users WHERE id = ?1",
+            params![user_id],
+            |r| r.get(0),
+        )
         .unwrap_or_default();
 
     conn.execute("DELETE FROM users WHERE id = ?1", params![user_id])
@@ -201,7 +206,11 @@ fn reset_user_password_admin(
     let conn = state.db.get_connection().map_err(|e| e.to_string())?;
     let clean_new_pass = new_password.trim();
     let username: String = conn
-        .query_row("SELECT username FROM users WHERE id = ?1", params![user_id], |r| r.get(0))
+        .query_row(
+            "SELECT username FROM users WHERE id = ?1",
+            params![user_id],
+            |r| r.get(0),
+        )
         .unwrap_or_default();
 
     conn.execute(
@@ -233,7 +242,11 @@ fn update_user_permissions_admin(
     let conn = state.db.get_connection().map_err(|e| e.to_string())?;
     let clean_perms = permissions.trim();
     let username: String = conn
-        .query_row("SELECT username FROM users WHERE id = ?1", params![user_id], |r| r.get(0))
+        .query_row(
+            "SELECT username FROM users WHERE id = ?1",
+            params![user_id],
+            |r| r.get(0),
+        )
         .unwrap_or_default();
 
     conn.execute(
@@ -265,7 +278,11 @@ fn update_user_role_admin(
     let conn = state.db.get_connection().map_err(|e| e.to_string())?;
     let clean_role = role.trim();
     let username: String = conn
-        .query_row("SELECT username FROM users WHERE id = ?1", params![user_id], |r| r.get(0))
+        .query_row(
+            "SELECT username FROM users WHERE id = ?1",
+            params![user_id],
+            |r| r.get(0),
+        )
         .unwrap_or_default();
 
     conn.execute(
@@ -276,7 +293,11 @@ fn update_user_role_admin(
 
     if clean_role != "admin" {
         let perms: String = conn
-            .query_row("SELECT permissions FROM users WHERE id = ?1", params![user_id], |r| r.get(0))
+            .query_row(
+                "SELECT permissions FROM users WHERE id = ?1",
+                params![user_id],
+                |r| r.get(0),
+            )
             .unwrap_or_default();
         let new_perms: Vec<&str> = perms
             .split(',')
@@ -307,7 +328,11 @@ fn update_user_role_admin(
 fn approve_user_admin(state: State<'_, AppState>, user_id: i64) -> Result<String, String> {
     let conn = state.db.get_connection().map_err(|e| e.to_string())?;
     let username: String = conn
-        .query_row("SELECT username FROM users WHERE id = ?1", params![user_id], |r| r.get(0))
+        .query_row(
+            "SELECT username FROM users WHERE id = ?1",
+            params![user_id],
+            |r| r.get(0),
+        )
         .unwrap_or_default();
 
     conn.execute(
@@ -682,7 +707,13 @@ fn save_inbound_log(
 ) -> Result<inbound::LogInbound, String> {
     let conn = state.db.get_connection().map_err(|e| e.to_string())?;
 
-    if entry.client_id.is_none() || entry.client_id.as_ref().map(|s| s.trim().is_empty()).unwrap_or(true) {
+    if entry.client_id.is_none()
+        || entry
+            .client_id
+            .as_ref()
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true)
+    {
         entry.client_id = Some(format!(
             "inb_{}_{}",
             chrono::Local::now().format("%Y%m%d%H%M%S"),
@@ -750,7 +781,10 @@ fn archive_inbound_logs(state: State<'_, AppState>) -> Result<String, String> {
 fn sync_inbound_logs_network(state: State<'_, AppState>) -> Result<String, String> {
     let conn = state.db.get_connection().map_err(|e| e.to_string())?;
     let count = network_sync::broadcast_all_inbound_logs(&conn)?;
-    Ok(format!("{} registros de inbound sincronizados con la red", count))
+    Ok(format!(
+        "{} registros de inbound sincronizados con la red",
+        count
+    ))
 }
 
 #[tauri::command]
@@ -893,14 +927,12 @@ fn restore_inbound_rows_bulk(state: State<'_, AppState>, ids: Vec<i64>) -> Resul
     let conn = state.db.get_connection().map_err(|e| e.to_string())?;
     let mut client_ids: Vec<String> = Vec::new();
     for id in &ids {
-        if let Ok(cid) = conn.query_row(
+        if let Ok(Some(c)) = conn.query_row(
             "SELECT client_id FROM inbound_logs WHERE id = ?1",
             params![id],
             |r| r.get::<_, Option<String>>(0),
         ) {
-            if let Some(c) = cid {
-                client_ids.push(c);
-            }
+            client_ids.push(c);
         }
     }
 
@@ -922,14 +954,12 @@ fn delete_inbound_rows_bulk(state: State<'_, AppState>, ids: Vec<i64>) -> Result
     let conn = state.db.get_connection().map_err(|e| e.to_string())?;
     let mut client_ids: Vec<String> = Vec::new();
     for id in &ids {
-        if let Ok(cid) = conn.query_row(
+        if let Ok(Some(c)) = conn.query_row(
             "SELECT client_id FROM inbound_logs WHERE id = ?1",
             params![id],
             |r| r.get::<_, Option<String>>(0),
         ) {
-            if let Some(c) = cid {
-                client_ids.push(c);
-            }
+            client_ids.push(c);
         }
     }
 
@@ -1312,7 +1342,9 @@ fn lookup_inbound_reference(
 // -------------------------------------------------------------
 
 #[tauri::command]
-fn get_active_count_session(state: State<'_, AppState>) -> Result<Option<counts::CountSession>, String> {
+fn get_active_count_session(
+    state: State<'_, AppState>,
+) -> Result<Option<counts::CountSession>, String> {
     let conn = state.db.get_connection().map_err(|e| e.to_string())?;
     counts::get_active_session(&conn).map_err(|e| e.to_string())
 }
@@ -1897,11 +1929,17 @@ fn get_occupancy_report(state: State<'_, AppState>) -> Result<Value, String> {
 
     let limit_minuteria: i32 = mix_limits.minuteria_max_skus.parse().unwrap_or(3).max(1);
     let limit_n2: i32 = mix_limits.nivel2_max_skus.parse().unwrap_or(6).max(1);
-    let limit_others: i32 = mix_limits.otros_niveles_max_skus.parse().unwrap_or(4).max(1);
+    let limit_others: i32 = mix_limits
+        .otros_niveles_max_skus
+        .parse()
+        .unwrap_or(4)
+        .max(1);
     let minuteria_zone_upper = zone_rules.minuteria_zone.trim().to_uppercase();
 
-    let mut available_levels_set: std::collections::BTreeSet<i32> = std::collections::BTreeSet::new();
-    let mut available_aisles_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut available_levels_set: std::collections::BTreeSet<i32> =
+        std::collections::BTreeSet::new();
+    let mut available_aisles_set: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
     for info in storage.values() {
         available_levels_set.insert(info.level);
         if let Some(ref a) = info.aisle {

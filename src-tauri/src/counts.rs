@@ -75,7 +75,8 @@ pub struct CycleCountResult {
 
 /// Obtiene la sesión activa de conteo
 pub fn get_active_session(conn: &Connection) -> Result<Option<CountSession>> {
-    let settings = crate::general_inventory::get_inventory_settings_from_db(conn).unwrap_or_default();
+    let settings =
+        crate::general_inventory::get_inventory_settings_from_db(conn).unwrap_or_default();
     let current_stage = settings.stage;
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
@@ -102,27 +103,30 @@ pub fn get_active_session(conn: &Connection) -> Result<Option<CountSession>> {
          LIMIT 1",
     )?;
 
-    let session_opt = stmt.query_row(params![current_stage], |row| {
-        let id: i64 = row.get(0)?;
-        Ok(CountSession {
-            id,
-            session_id: id,
-            name: row.get(1)?,
-            user_username: row.get(2)?,
-            start_time: row.get(3)?,
-            end_time: row.get(4)?,
-            status: row.get(5)?,
-            inventory_stage: row.get(6)?,
-            is_active: true,
+    let session_opt = stmt
+        .query_row(params![current_stage], |row| {
+            let id: i64 = row.get(0)?;
+            Ok(CountSession {
+                id,
+                session_id: id,
+                name: row.get(1)?,
+                user_username: row.get(2)?,
+                start_time: row.get(3)?,
+                end_time: row.get(4)?,
+                status: row.get(5)?,
+                inventory_stage: row.get(6)?,
+                is_active: true,
+            })
         })
-    }).ok();
+        .ok();
 
     Ok(session_opt)
 }
 
 /// Inicia una nueva sesión de conteo
 pub fn start_session(conn: &Connection, name: &str, username: &str) -> Result<CountSession> {
-    let settings = crate::general_inventory::get_inventory_settings_from_db(conn).unwrap_or_default();
+    let settings =
+        crate::general_inventory::get_inventory_settings_from_db(conn).unwrap_or_default();
     let current_stage = settings.stage;
 
     if current_stage == 0 {

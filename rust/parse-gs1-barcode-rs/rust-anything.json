@@ -1,0 +1,30 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/utils/gs1/parser.js",
+  "language": "ts",
+  "kind": "wasm",
+  "crate_name": "parse-gs1-barcode-rs",
+  "exports": [
+    {
+      "name": "parseGS1Barcode",
+      "file": "src/utils/gs1/parser.js",
+      "line": 7,
+      "params": [
+        {
+          "name": "rawInput",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "unknown",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": []
+}

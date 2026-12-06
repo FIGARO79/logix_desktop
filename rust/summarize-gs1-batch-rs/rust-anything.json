@@ -1,0 +1,30 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/utils/gs1Batch/batchParser.js",
+  "language": "ts",
+  "kind": "wasm",
+  "crate_name": "summarize-gs1-batch-rs",
+  "exports": [
+    {
+      "name": "summarizeGS1Batch",
+      "file": "src/utils/gs1Batch/batchParser.js",
+      "line": 6,
+      "params": [
+        {
+          "name": "rawBatchText",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "unknown",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": []
+}

@@ -257,7 +257,10 @@ mod win_raw_printer {
     }
 
     fn to_wide_null(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     }
 
     pub fn get_default_printer_name() -> Result<String, String> {
@@ -330,9 +333,8 @@ mod win_raw_printer {
                     let chunk = &bytes[offset..];
                     let to_write = chunk.len().min(u32::MAX as usize) as u32;
                     let mut written: u32 = 0;
-                    let write_ok = unsafe {
-                        WritePrinter(h_printer, chunk.as_ptr(), to_write, &mut written)
-                    };
+                    let write_ok =
+                        unsafe { WritePrinter(h_printer, chunk.as_ptr(), to_write, &mut written) };
                     if write_ok == 0 || written == 0 {
                         let err = std::io::Error::last_os_error();
                         unsafe {

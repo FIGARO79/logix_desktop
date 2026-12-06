@@ -1,0 +1,13 @@
+{"fn":"parseGS1Barcode","args":["{\"sku\": \"ITEM123\", \"lot\": \"LOTE99\", \"qty\": 10, \"exp\": \"2027-05-01\"}"]}
+{"fn":"parseGS1Barcode","args":["https://id.gs1.org/01/07701234567890/10/LOTE123/17/261231"]}
+{"fn":"parseGS1Barcode","args":["(01)07701234567890(10)LOTE123(17)261231(21)SER999(30)25"]}
+{"fn":"parseGS1Barcode","args":["]Q3(01)00001234567890(10)BATCH42(17)280115"]}
+{"fn":"parseGS1Barcode","args":["SKU:ABC-100|LOT:L2026|QTY:15|EXP:2027-12-31"]}
+{"fn":"parseGS1Barcode","args":["0000987654\u001dLOT77\u001d12"]}
+{"fn":"parseGS1Barcode","args":["PN:PART-55;LOTE:B88;CANT:4"]}
+{"fn":"parseGS1Barcode","args":["+Q3240SKU778899#10LOTE55#21SER001#422CN"]}
+{"fn":"parseGS1Barcode","args":["010770123456789010LOTE8817261231"]}
+{"fn":"parseGS1Barcode","args":["]C1010000000012345610BATCH99"]}
+{"fn":"parseGS1Barcode","args":["PLAIN-ITEM-CODE"]}
+{"fn":"parseGS1Barcode","args":["   "]}
+{"fn":"parseGS1Barcode","args":[""]}

@@ -142,15 +142,14 @@ pub fn get_inventory_summary_from_db(conn: &Connection) -> Result<InventorySumma
             |r| r.get(0),
         )
         .unwrap_or_else(|_| {
-            conn.query_row("SELECT COUNT(*) FROM inventory_items", [], |r| r.get(0)).unwrap_or(0)
+            conn.query_row("SELECT COUNT(*) FROM inventory_items", [], |r| r.get(0))
+                .unwrap_or(0)
         });
 
     let total_counted: usize = conn
-        .query_row(
-            "SELECT COUNT(DISTINCT item_code) FROM counts",
-            [],
-            |r| r.get(0),
-        )
+        .query_row("SELECT COUNT(DISTINCT item_code) FROM counts", [], |r| {
+            r.get(0)
+        })
         .unwrap_or(0);
 
     Ok(InventorySummary {
@@ -166,7 +165,8 @@ pub fn get_inventory_summary_from_db(conn: &Connection) -> Result<InventorySumma
 pub fn get_inventory_settings_from_db(conn: &Connection) -> Result<InventorySettings> {
     let mut cfg = InventorySettings::default();
 
-    if let Ok(mut stmt) = conn.prepare("SELECT value FROM app_settings WHERE key = 'w2w_settings'") {
+    if let Ok(mut stmt) = conn.prepare("SELECT value FROM app_settings WHERE key = 'w2w_settings'")
+    {
         let val_str: Option<String> = stmt.query_row([], |row| row.get(0)).ok();
         if let Some(s) = val_str {
             if let Ok(parsed) = serde_json::from_str::<InventorySettings>(&s) {
@@ -176,7 +176,9 @@ pub fn get_inventory_settings_from_db(conn: &Connection) -> Result<InventorySett
     }
 
     // Compatibilidad y sincronización con 'current_inventory_stage'
-    if let Ok(mut stmt_stage) = conn.prepare("SELECT value FROM app_settings WHERE key = 'current_inventory_stage'") {
+    if let Ok(mut stmt_stage) =
+        conn.prepare("SELECT value FROM app_settings WHERE key = 'current_inventory_stage'")
+    {
         let stage_str: Option<String> = stmt_stage.query_row([], |row| row.get(0)).ok();
         if let Some(s) = stage_str {
             if let Ok(st) = s.trim().parse::<i32>() {
@@ -260,7 +262,9 @@ pub fn advance_inventory_stage_db(
         )?;
 
         for row in rows {
-            if row.status == "PENDING" || row.status == "PENDING_RECOUNT" || row.status == "DISCREPANCY"
+            if row.status == "PENDING"
+                || row.status == "PENDING_RECOUNT"
+                || row.status == "DISCREPANCY"
             {
                 stmt.execute(params![row.item_code, next_stage, now_ts])?;
                 recount_count += 1;
@@ -302,7 +306,10 @@ pub fn finalize_w2w_db(conn: &Connection) -> Result<String> {
     );
     let _ = conn.execute("DELETE FROM recount_list", []);
 
-    Ok("Inventario Wall-to-Wall finalizado exitosamente. El ciclo ha sido reiniciado a Fase 0.".to_string())
+    Ok(
+        "Inventario Wall-to-Wall finalizado exitosamente. El ciclo ha sido reiniciado a Fase 0."
+            .to_string(),
+    )
 }
 
 /// Aprueba manualmente una discrepancia de un SKU
@@ -683,28 +690,35 @@ mod tests {
         assert!(approve_msg.contains("aprobado"));
 
         // Probar finalización y reseteo a Fase 0
-        conn.execute_batch("
+        conn.execute_batch(
+            "
             CREATE TABLE count_sessions (id INTEGER PRIMARY KEY, status TEXT, end_time TEXT);
             CREATE TABLE session_locations (id INTEGER PRIMARY KEY, status TEXT, closed_at TEXT);
             INSERT INTO count_sessions (status) VALUES ('in_progress');
             INSERT INTO session_locations (status) VALUES ('open');
-        ").unwrap();
+        ",
+        )
+        .unwrap();
 
         let finalize_msg = finalize_w2w_db(&conn).unwrap();
         assert!(finalize_msg.contains("Fase 0"));
 
-        let stage_after: i32 = conn.query_row(
-            "SELECT value FROM app_settings WHERE key = 'current_inventory_stage'",
-            [],
-            |r| r.get::<_, String>(0).map(|s| s.parse::<i32>().unwrap())
-        ).unwrap();
+        let stage_after: i32 = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'current_inventory_stage'",
+                [],
+                |r| r.get::<_, String>(0).map(|s| s.parse::<i32>().unwrap()),
+            )
+            .unwrap();
         assert_eq!(stage_after, 0);
 
-        let sessions_open: i64 = conn.query_row(
-            "SELECT count(*) FROM count_sessions WHERE status = 'in_progress'",
-            [],
-            |r| r.get(0)
-        ).unwrap();
+        let sessions_open: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM count_sessions WHERE status = 'in_progress'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(sessions_open, 0);
     }
 }

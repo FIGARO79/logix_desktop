@@ -737,8 +737,7 @@ pub fn find_item_inbound(
                     }
                     if let Some(custs) = x_obj.get("customers").and_then(|v| v.as_array()) {
                         for c in custs {
-                            if (c.is_object() || c.is_string())
-                                && !raw_xdock_customers.contains(c)
+                            if (c.is_object() || c.is_string()) && !raw_xdock_customers.contains(c)
                             {
                                 raw_xdock_customers.push(c.clone());
                             }
@@ -1741,10 +1740,11 @@ fn resolve_df280_import_refs(
     ir_to_data: Option<&serde_json::Map<String, Value>>,
     logs_qty_by_ir_item: &HashMap<(String, String), f64>,
 ) -> (Vec<String>, Vec<String>) {
-    let mut exact_grn_line_map: HashMap<(String, String, String, String), HashSet<(String, String)>> =
-        HashMap::new();
-    let mut line_map: HashMap<(String, String, String), HashSet<(String, String, String)>> =
-        HashMap::new();
+    type ExactGrnLineMap = HashMap<(String, String, String, String), HashSet<(String, String)>>;
+    type LineMatchMap = HashMap<(String, String, String), HashSet<(String, String, String)>>;
+
+    let mut exact_grn_line_map: ExactGrnLineMap = HashMap::new();
+    let mut line_map: LineMatchMap = HashMap::new();
     let mut line_grns_by_ir: HashMap<(String, String, String, String), HashSet<String>> =
         HashMap::new();
     let mut no_line_item_map: HashMap<(String, String), HashSet<(String, String)>> = HashMap::new();
@@ -1816,10 +1816,7 @@ fn resolve_df280_import_refs(
                         .trim()
                         .to_uppercase();
 
-                    let grn_str = it
-                        .get("grn")
-                        .map(json_value_to_string)
-                        .unwrap_or_default();
+                    let grn_str = it.get("grn").map(json_value_to_string).unwrap_or_default();
                     let grns = parse_grn_tokens(&grn_str);
 
                     for g in grns {
@@ -2037,23 +2034,24 @@ fn resolve_df280_import_refs(
         }
     }
 
-    let assign_row = |idx_row: usize,
-                      target_pair: (String, String),
-                      resolved: &mut [Option<(String, String)>],
-                      sib_by_grn: &mut HashMap<String, HashSet<String>>,
-                      assigned_qty_by_ir_item: &mut HashMap<(String, String), f64>| {
-        let (ref g_r, _, _, ref i_r, q_r) = row_keys[idx_row];
-        if !g_r.is_empty() {
-            sib_by_grn
-                .entry(g_r.clone())
-                .or_default()
-                .insert(target_pair.0.clone());
-        }
-        *assigned_qty_by_ir_item
-            .entry((target_pair.0.clone(), i_r.clone()))
-            .or_insert(0.0) += q_r;
-        resolved[idx_row] = Some(target_pair);
-    };
+    let assign_row =
+        |idx_row: usize,
+         target_pair: (String, String),
+         resolved: &mut [Option<(String, String)>],
+         sib_by_grn: &mut HashMap<String, HashSet<String>>,
+         assigned_qty_by_ir_item: &mut HashMap<(String, String), f64>| {
+            let (ref g_r, _, _, ref i_r, q_r) = row_keys[idx_row];
+            if !g_r.is_empty() {
+                sib_by_grn
+                    .entry(g_r.clone())
+                    .or_default()
+                    .insert(target_pair.0.clone());
+            }
+            *assigned_qty_by_ir_item
+                .entry((target_pair.0.clone(), i_r.clone()))
+                .or_insert(0.0) += q_r;
+            resolved[idx_row] = Some(target_pair);
+        };
 
     let mut outer_changed = true;
     while outer_changed {
@@ -2727,9 +2725,7 @@ pub fn get_inbound_reconciliation_view(
                 if line.ir_map == "SIN I.R. MAESTRA" || line.ir_map.is_empty() {
                     line.ir_map = prop_ir.clone();
                 }
-                if (line.wb_map == "SIN WAYBILL" || line.wb_map.is_empty())
-                    && !prop_wb.is_empty()
-                {
+                if (line.wb_map == "SIN WAYBILL" || line.wb_map.is_empty()) && !prop_wb.is_empty() {
                     line.wb_map = prop_wb.clone();
                 }
             }
@@ -2742,13 +2738,12 @@ pub fn get_inbound_reconciliation_view(
         if (line.ir_map == "SIN I.R. MAESTRA" || line.ir_map.is_empty())
             && !line.grn.is_empty()
             && line.grn != "SIN GRN"
+            && !line.item_code.is_empty()
         {
-            if !line.item_code.is_empty() {
-                grn_to_items_map
-                    .entry(line.grn.clone())
-                    .or_default()
-                    .insert(line.item_code.clone());
-            }
+            grn_to_items_map
+                .entry(line.grn.clone())
+                .or_default()
+                .insert(line.item_code.clone());
         }
     }
 
@@ -4115,14 +4110,13 @@ mod tests {
         });
         let db_grn_map = HashMap::new();
         let logs_qty = HashMap::new();
-        let (irs, wbs) = resolve_df280_import_refs(
-            &rows_280,
-            &db_grn_map,
-            po_val.as_object(),
-            &logs_qty,
-        );
+        let (irs, wbs) =
+            resolve_df280_import_refs(&rows_280, &db_grn_map, po_val.as_object(), &logs_qty);
         assert_eq!(irs, vec!["26-0779", "26-0779", "26-0779", "26-0779"]);
-        assert_eq!(wbs, vec!["SINC58185", "SINC58185", "SINC58185", "SINC58185"]);
+        assert_eq!(
+            wbs,
+            vec!["SINC58185", "SINC58185", "SINC58185", "SINC58185"]
+        );
     }
 
     #[test]
@@ -4161,12 +4155,8 @@ mod tests {
         let mut logs_qty = HashMap::new();
         logs_qty.insert(("26-0779".to_string(), "714-0840-65".to_string()), 25.0);
 
-        let (irs, wbs) = resolve_df280_import_refs(
-            &rows_280,
-            &db_grn_map,
-            po_val.as_object(),
-            &logs_qty,
-        );
+        let (irs, wbs) =
+            resolve_df280_import_refs(&rows_280, &db_grn_map, po_val.as_object(), &logs_qty);
         assert_eq!(irs, vec!["26-0779"]);
         assert_eq!(wbs, vec!["SINC58185"]);
     }
@@ -4225,22 +4215,14 @@ mod tests {
         let mut logs_before = HashMap::new();
         logs_before.insert(("26-0900".to_string(), "ITEM-1".to_string()), 10.0);
 
-        let (irs_before, _) = resolve_df280_import_refs(
-            &rows_280,
-            &db_grn_map,
-            po_val.as_object(),
-            &logs_before,
-        );
+        let (irs_before, _) =
+            resolve_df280_import_refs(&rows_280, &db_grn_map, po_val.as_object(), &logs_before);
         assert_eq!(irs_before, vec!["26-0900", "SIN I.R. MAESTRA"]);
 
         let mut logs_after = logs_before;
         logs_after.insert(("26-0950".to_string(), "ITEM-1".to_string()), 15.0);
-        let (irs_after, wbs_after) = resolve_df280_import_refs(
-            &rows_280,
-            &db_grn_map,
-            po_val.as_object(),
-            &logs_after,
-        );
+        let (irs_after, wbs_after) =
+            resolve_df280_import_refs(&rows_280, &db_grn_map, po_val.as_object(), &logs_after);
         assert_eq!(irs_after, vec!["26-0900", "26-0950"]);
         assert_eq!(wbs_after, vec!["WB900", "WB950"]);
     }
@@ -4277,12 +4259,8 @@ mod tests {
             }
         });
         let logs_qty = HashMap::new();
-        let (irs, wbs) = resolve_df280_import_refs(
-            &rows_280,
-            &db_grn_map,
-            po_val.as_object(),
-            &logs_qty,
-        );
+        let (irs, wbs) =
+            resolve_df280_import_refs(&rows_280, &db_grn_map, po_val.as_object(), &logs_qty);
         assert_eq!(irs, vec!["26-0999"]);
         assert_eq!(wbs, vec!["WB999"]);
     }
